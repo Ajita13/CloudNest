@@ -93,6 +93,9 @@ test.describe('CloudNest QA & Security E2E Suite', () => {
 
     const unauthUpload = await request.post('/api/projects/proj_demo/files/upload');
     expect(unauthUpload.status()).toBe(401);
+
+    const unauthAiAssist = await request.post('/api/deployments/dep_demo/assist');
+    expect(unauthAiAssist.status()).toBe(401);
   });
 
   test('authenticated user flow: create project, upload file, and deploy when E2E_SESSION_COOKIE is provided', async ({

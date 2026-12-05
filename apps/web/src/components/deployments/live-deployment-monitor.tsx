@@ -25,6 +25,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
+import type { AiDeploymentDiagnosis } from '@/lib/ai/gemini-deploy-assistant';
 import { getFirebaseClientDb } from '@/lib/firebase/client';
 import type { EnrichedDeployment } from '@/lib/firebase/deployments';
 import type { DeploymentDoc } from '@/lib/schemas/firestore';
@@ -69,6 +70,12 @@ export function LiveDeploymentMonitor({
   const [error, setError] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [redeploying, setRedeploying] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<{
+    model: string;
+    diagnosis: AiDeploymentDiagnosis;
+  } | null>(null);
 
   const confettiFiredRef = useRef(false);
 
@@ -234,6 +241,35 @@ export function LiveDeploymentMonitor({
       toast.error(err instanceof Error ? err.message : 'Unable to redeploy.');
     } finally {
       setRedeploying(false);
+    }
+  };
+
+  const handleAnalyzeWithAi = async () => {
+    if (!deployment) return;
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const res = await fetch(`/api/deployments/${deployment.id}/assist`, {
+        method: 'POST',
+      });
+      const data = (await res.json()) as {
+        model?: string;
+        diagnosis?: AiDeploymentDiagnosis;
+        error?: string;
+      };
+      if (!res.ok || !data.diagnosis) {
+        throw new Error(data.error ?? `AI analysis failed (${res.status})`);
+      }
+      setAiResult({
+        model: data.model ?? 'gemini-2.5-flash-lite',
+        diagnosis: data.diagnosis,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unable to run AI Deployment Assistant.';
+      setAiError(message);
+      toast.error(message);
+    } finally {
+      setAiLoading(false);
     }
   };
 
@@ -423,18 +459,96 @@ export function LiveDeploymentMonitor({
         </motion.div>
       ) : null}
 
-      {/* Failure Banner */}
+      {/* Failure Banner & AI Deployment Assistant */}
       {deployment.status === 'failed' ? (
-        <Card className="border-red-500/40 bg-red-500/10 p-5">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-400" aria-hidden="true" />
-            <div className="space-y-1">
-              <p className="font-display text-sm font-semibold text-red-300">Deployment Failed</p>
-              <p className="text-xs text-red-200/90">
-                {deployment.errorMessage || 'Inspect the build logs below for details.'}
-              </p>
+        <Card className="space-y-4 border-[#E5142B]/40 bg-[#E5142B]/5 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle
+                className="mt-0.5 h-5 w-5 shrink-0 text-[#E5142B]"
+                aria-hidden="true"
+              />
+              <div className="space-y-1">
+                <p className="font-display text-sm font-semibold text-foreground">
+                  Deployment Failed
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {deployment.errorMessage || 'Inspect the build logs below for details.'}
+                </p>
+              </div>
             </div>
+
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              loading={aiLoading}
+              onClick={() => void handleAnalyzeWithAi()}
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              AI Deployment Assistant
+            </Button>
           </div>
+
+          <p className="text-[11px] text-muted-foreground">
+            Analyzes redacted build logs server-side with Google Gemini (secrets, tokens, and keys
+            are stripped before sending).
+          </p>
+
+          {aiError ? (
+            <div className="rounded-[10px] border border-[#E5142B]/40 bg-[#08080A] p-3.5 text-xs text-white">
+              <p className="font-semibold text-[#E5142B]">AI Assistant Error</p>
+              <p className="mt-1 text-[#888888]">{aiError}</p>
+            </div>
+          ) : null}
+
+          {aiResult ? (
+            <div className="space-y-3 rounded-[12px] border border-border bg-card p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-semibold text-foreground">
+                  <Sparkles className="h-3.5 w-3.5 text-[#E5142B]" aria-hidden="true" />
+                  {aiResult.diagnosis.summary}
+                </span>
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {aiResult.model}
+                </Badge>
+              </div>
+
+              <div>
+                <p className="font-semibold text-foreground">Root Cause</p>
+                <p className="mt-1 text-muted-foreground">{aiResult.diagnosis.rootCause}</p>
+              </div>
+
+              {aiResult.diagnosis.affectedFiles.length > 0 ? (
+                <div>
+                  <p className="font-semibold text-foreground">Affected Files</p>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {aiResult.diagnosis.affectedFiles.map((file) => (
+                      <Badge key={file} variant="secondary" className="font-mono text-[10px]">
+                        {file}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              <div>
+                <p className="font-semibold text-foreground">Suggested Fixes</p>
+                <ol className="mt-1.5 list-inside list-decimal space-y-1 text-muted-foreground">
+                  {aiResult.diagnosis.suggestedFixes.map((fix, idx) => (
+                    <li key={idx}>{fix}</li>
+                  ))}
+                </ol>
+              </div>
+
+              {aiResult.diagnosis.preventionTip ? (
+                <p className="border-t border-border pt-2 text-[11px] text-muted-foreground">
+                  <strong className="text-foreground">Tip:</strong>{' '}
+                  {aiResult.diagnosis.preventionTip}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
         </Card>
       ) : null}
 

@@ -72,6 +72,9 @@ export function getApiRateLimitConfig(pathname: string): RateLimitConfig {
   if (pathname.startsWith('/api/auth/session')) {
     return { limit: 20, windowMs: 60_000 };
   }
+  if (pathname.includes('/deployments/') && pathname.endsWith('/assist')) {
+    return { limit: 15, windowMs: 60 * 60_000 };
+  }
   if (pathname.startsWith('/api/deploy')) {
     return { limit: 15, windowMs: 60_000 };
   }

@@ -42,6 +42,10 @@ import { extractSubdomainSlug } from '@/middleware';
 import { verifyCsrfOrigin } from '@/lib/security/csrf';
 import { buildSiteSecurityHeaders } from '@/lib/security/headers';
 import { buildRateLimitHeaders, checkRateLimit } from '@/lib/security/rate-limit';
+import {
+  buildDeploymentDiagnosisPrompt,
+  sanitizeLogTextForAi,
+} from '@/lib/ai/gemini-deploy-assistant';
 import { useBuilderStore } from '@/store/use-builder-store';
 
 describe('CloudNest foundation, auth, projects & files contracts', () => {
@@ -482,5 +486,32 @@ describe('CloudNest foundation, auth, projects & files contracts', () => {
     const previewHeaders = buildSiteSecurityHeaders({ isPreviewIframe: true });
     expect(previewHeaders['Content-Security-Policy']).toContain("connect-src 'none'");
     expect(previewHeaders['X-Content-Type-Options']).toBe('nosniff');
+  });
+
+  it('redacts tokens, keys, and local paths before sending deployment logs to Gemini AI', () => {
+    const dirty = [
+      'Error deploying with FIREBASE_ADMIN_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"',
+      'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTYifQ.signature123',
+      'GEMINI_API_KEY=AIzaSyDummyFirebaseKeyExample1234567890',
+      'GitHub token ghp_1234567890abcdefghijklmnop failed at C:\\Users\\krish\\secret\\index.html',
+    ].join('\n');
+
+    const sanitized = sanitizeLogTextForAi(dirty);
+    expect(sanitized).not.toContain('BEGIN PRIVATE KEY');
+    expect(sanitized).not.toContain('AIzaSy');
+    expect(sanitized).not.toContain('ghp_1234567890');
+    expect(sanitized).not.toContain('eyJhbGci');
+    expect(sanitized).not.toContain('Users\\krish');
+    expect(sanitized).toContain('[REDACTED');
+
+    const prompt = buildDeploymentDiagnosisPrompt({
+      projectName: 'Demo Site',
+      framework: 'static',
+      sourceType: 'zip',
+      errorMessage: 'Missing root index.html',
+      logs: [{ ts: new Date().toISOString(), level: 'error', message: dirty }],
+    });
+    expect(prompt).toContain('Missing root index.html');
+    expect(prompt).not.toContain('ghp_1234567890');
   });
 });

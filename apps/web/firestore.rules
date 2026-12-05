@@ -1,0 +1,100 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Users can only read/update safe profile preferences; uid, plan, storageUsed, and limits are server-managed
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.plan == 'free'
+        && request.resource.data.storageUsed == 0;
+      allow update: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.plan == resource.data.plan
+        && request.resource.data.storageUsed == resource.data.storageUsed
+        && request.resource.data.limits == resource.data.limits;
+      allow delete: if false;
+    }
+
+    // Projects & nested builder/file docs are strictly scoped to their owner; ownerId cannot be reassigned
+    match /projects/{projectId} {
+      allow read: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow update: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId;
+      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      match /files/{fileId} {
+        allow read, write: if isSignedIn()
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+      }
+
+      match /env/{varId} {
+        allow read, write: if false;
+      }
+    }
+
+    // Server-managed collections: owners can read their own metadata, all mutations go through verified API routes
+    match /files/{fileId} {
+      allow read: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /slugs/{slug} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /templates/{templateId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /deployments/{deploymentId} {
+      allow read: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /domains/{domainId} {
+      allow read: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /analytics/{analyticsId} {
+      allow read: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /activity_logs/{logId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow write: if false;
+    }
+
+    // Sensitive server-only secrets & hashed tokens (never readable from client SDKs)
+    match /api_keys/{keyId} {
+      allow read, write: if false;
+    }
+
+    match /github_connections/{uid} {
+      allow read, write: if false;
+    }
+
+    match /projectEnvVars/{varId} {
+      allow read, write: if false;
+    }
+  }
+}

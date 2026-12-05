@@ -1,0 +1,591 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum GlobalRole {
+  USER
+  ADMIN
+}
+
+enum MembershipRole {
+  OWNER
+  EDITOR
+  VIEWER
+}
+
+enum FrameworkPreset {
+  STATIC
+  VITE_REACT
+  NEXTJS_EXPORT
+  ASTRO
+  NODE_STATIC
+}
+
+enum ProjectSourceType {
+  TEMPLATE
+  BUILDER
+  ZIP
+  GITHUB
+}
+
+enum DeploymentStatus {
+  QUEUED
+  BUILDING
+  UPLOADING
+  LIVE
+  FAILED
+}
+
+enum LogLevel {
+  INFO
+  WARN
+  ERROR
+}
+
+enum DomainStatus {
+  PENDING
+  VERIFYING
+  ACTIVE
+  ERROR
+}
+
+enum EnvTarget {
+  PREVIEW
+  PRODUCTION
+  BOTH
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELED
+  PAST_DUE
+}
+
+enum AbuseReportStatus {
+  OPEN
+  REVIEWED
+  TAKEDOWN
+  DISMISSED
+}
+
+model User {
+  id                  String    @id @default(cuid())
+  email               String    @unique
+  passwordHash        String?
+  name                String
+  avatarUrl           String?
+  role                GlobalRole @default(USER)
+  emailVerifiedAt     DateTime?
+  failedLoginAttempts Int       @default(0)
+  lockedUntil         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  deletedAt           DateTime?
+
+  accounts                Account[]
+  sessions                Session[]
+  refreshTokens           RefreshToken[]
+  twoFactorSecret         TwoFactorSecret?
+  backupCodes             BackupCode[]
+  passwordResetTokens     PasswordResetToken[]
+  emailVerificationTokens EmailVerificationToken[]
+  webAuthnCredentials     WebAuthnCredential[]
+  ownedTeams              Team[]                   @relation("TeamOwner")
+  memberships             Membership[]
+  projects                Project[]                @relation("ProjectOwner")
+  deployments             Deployment[]
+  notifications           Notification[]
+  auditLogs               AuditLog[]
+  apiTokens               ApiToken[]
+  subscription            Subscription?
+
+  @@index([email, deletedAt])
+}
+
+model Account {
+  id                    String   @id @default(cuid())
+  userId                String
+  provider              String
+  providerAccountId     String
+  accessTokenEncrypted  String?
+  refreshTokenEncrypted String?
+  scope                 String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id         String    @id @default(cuid())
+  userId     String
+  userAgent  String?
+  ipAddress  String?
+  deviceName String?
+  lastSeenAt DateTime  @default(now())
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model RefreshToken {
+  id                String    @id @default(cuid())
+  sessionId         String
+  userId            String
+  tokenHash         String    @unique
+  familyId          String
+  replacedByTokenId String?
+  revokedAt         DateTime?
+  expiresAt         DateTime
+  createdAt         DateTime  @default(now())
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([userId, sessionId])
+}
+
+model TwoFactorSecret {
+  id              String    @id @default(cuid())
+  userId          String    @unique
+  secretEncrypted String
+  enabled         Boolean   @default(false)
+  verifiedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model BackupCode {
+  id        String    @id @default(cuid())
+  userId    String
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model WebAuthnCredential {
+  id           String   @id @default(cuid())
+  userId       String
+  credentialId String   @unique
+  publicKey    Bytes
+  counter      Int      @default(0)
+  transports   String[]
+  label        String   @default("Passkey")
+  createdAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Team {
+  id        String    @id @default(cuid())
+  name      String
+  slug      String    @unique
+  ownerId   String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  owner       User         @relation("TeamOwner", fields: [ownerId], references: [id])
+  memberships Membership[]
+  projects    Project[]
+  auditLogs   AuditLog[]
+
+  @@index([ownerId])
+}
+
+model Membership {
+  id          String         @id @default(cuid())
+  teamId      String
+  userId      String?
+  invitedEmail String?
+  inviteToken String?        @unique
+  role        MembershipRole @default(VIEWER)
+  acceptedAt  DateTime?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  team Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId])
+  @@index([teamId])
+  @@index([userId])
+}
+
+model Template {
+  id           String   @id @default(cuid())
+  slug         String   @unique
+  name         String
+  category     String
+  description  String
+  thumbnailUrl String?
+  blocksJson   Json
+  filesJson    Json
+  isFeatured   Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  projects Project[]
+}
+
+model Project {
+  id                 String            @id @default(cuid())
+  ownerId            String
+  teamId             String?
+  templateId         String?
+  name               String
+  slug               String
+  subdomain          String            @unique
+  framework          FrameworkPreset   @default(STATIC)
+  sourceType         ProjectSourceType @default(BUILDER)
+  repoUrl            String?
+  repoBranch         String?           @default("main")
+  buildCommand       String?
+  outputDirectory    String            @default("dist")
+  activeDeploymentId String?           @unique
+  seoMetaJson        Json?
+  themeTokensJson    Json?
+  isSuspended        Boolean           @default(false)
+  archivedAt         DateTime?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  deletedAt          DateTime?
+
+  owner            User             @relation("ProjectOwner", fields: [ownerId], references: [id])
+  team             Team?            @relation(fields: [teamId], references: [id])
+  template         Template?        @relation(fields: [templateId], references: [id])
+  activeDeployment Deployment?      @relation("ActiveDeployment", fields: [activeDeploymentId], references: [id])
+  files            ProjectFile[]
+  deployments      Deployment[]     @relation("ProjectDeployments")
+  domains          Domain[]
+  envVariables     EnvVariable[]
+  assets           Asset[]
+  formSubmissions  FormSubmission[]
+  analyticsEvents  AnalyticsEvent[]
+  uptimeChecks     UptimeCheck[]
+  auditLogs        AuditLog[]
+  abuseReports     AbuseReport[]
+
+  @@index([ownerId, deletedAt])
+  @@index([teamId])
+  @@index([subdomain])
+}
+
+model ProjectFile {
+  id        String   @id @default(cuid())
+  projectId String
+  path      String
+  content   String   @db.Text
+  mimeType  String   @default("text/plain")
+  sizeBytes Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, path])
+  @@index([projectId])
+}
+
+model Deployment {
+  id            String           @id @default(cuid())
+  projectId     String
+  triggeredById String?
+  versionNumber Int
+  status        DeploymentStatus @default(QUEUED)
+  commitSha     String?
+  artifactKey   String?
+  previewUrl    String?
+  productionUrl String?
+  durationMs    Int?
+  sizeBytes     Int?
+  errorMessage  String?
+  suggestedFix  String?
+  startedAt     DateTime?
+  finishedAt    DateTime?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  project          Project    @relation("ProjectDeployments", fields: [projectId], references: [id], onDelete: Cascade)
+  activeForProject Project?   @relation("ActiveDeployment")
+  triggeredBy      User?      @relation(fields: [triggeredById], references: [id], onDelete: SetNull)
+  buildLogs        BuildLog[]
+
+  @@unique([projectId, versionNumber])
+  @@index([projectId, createdAt])
+  @@index([status])
+}
+
+model BuildLog {
+  id           String   @id @default(cuid())
+  deploymentId String
+  sequence     Int
+  step         String
+  level        LogLevel @default(INFO)
+  message      String   @db.Text
+  createdAt    DateTime @default(now())
+
+  deployment Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+
+  @@index([deploymentId, sequence])
+}
+
+model Domain {
+  id                String       @id @default(cuid())
+  projectId         String
+  hostname          String       @unique
+  isPrimary         Boolean      @default(false)
+  forceHttps        Boolean      @default(true)
+  redirectWww       Boolean      @default(false)
+  status            DomainStatus @default(PENDING)
+  verificationToken String
+  lastError         String?
+  verifiedAt        DateTime?
+  sslIssuedAt       DateTime?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([status])
+}
+
+model EnvVariable {
+  id             String    @id @default(cuid())
+  projectId      String
+  key            String
+  encryptedValue String
+  iv             String
+  authTag        String
+  target         EnvTarget @default(BOTH)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, key, target])
+  @@index([projectId])
+}
+
+model Asset {
+  id            String   @id @default(cuid())
+  projectId     String
+  filename      String
+  storageKey    String   @unique
+  mimeType      String
+  originalSize  Int
+  optimizedSize Int
+  width         Int?
+  height        Int?
+  publicUrl     String
+  createdAt     DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+}
+
+model FormSubmission {
+  id          String    @id @default(cuid())
+  projectId   String
+  formName    String    @default("contact")
+  payloadJson Json
+  ipHash      String?
+  userAgent   String?
+  isSpam      Boolean   @default(false)
+  readAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+}
+
+model AnalyticsEvent {
+  id          String   @id @default(cuid())
+  projectId   String
+  path        String
+  referrer    String?
+  country     String?
+  deviceType  String?
+  browser     String?
+  sessionHash String
+  createdAt   DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@index([projectId, path])
+}
+
+model UptimeCheck {
+  id             String   @id @default(cuid())
+  projectId      String
+  targetUrl      String
+  statusCode     Int?
+  responseTimeMs Int?
+  isUp           Boolean
+  errorMessage   String?
+  checkedAt      DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, checkedAt])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  body      String
+  linkUrl   String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorId      String?
+  teamId       String?
+  projectId    String?
+  action       String
+  resourceType String
+  resourceId   String?
+  ipAddress    String?
+  userAgent    String?
+  metadataJson Json?
+  createdAt    DateTime @default(now())
+
+  actor   User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  team    Team?    @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([projectId, createdAt])
+  @@index([action])
+}
+
+model ApiToken {
+  id          String    @id @default(cuid())
+  userId      String
+  name        String
+  tokenPrefix String
+  tokenHash   String    @unique
+  scopes      String[]
+  lastUsedAt  DateTime?
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+}
+
+model Plan {
+  id                 String   @id @default(cuid())
+  slug               String   @unique
+  name               String
+  monthlyPriceCents  Int      @default(0)
+  maxProjects        Int
+  maxConcurrentBuilds Int
+  maxStorageMb       Int
+  maxBandwidthMb     Int
+  maxCustomDomains   Int
+  maxTeamMembers     Int
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  subscriptions Subscription[]
+}
+
+model Subscription {
+  id                 String             @id @default(cuid())
+  userId             String             @unique
+  planId             String
+  status             SubscriptionStatus @default(ACTIVE)
+  provider           String             @default("mock")
+  externalCustomerId String?
+  externalSubId      String?
+  currentPeriodEnd   DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan Plan @relation(fields: [planId], references: [id])
+
+  @@index([planId])
+}
+
+model AbuseReport {
+  id          String            @id @default(cuid())
+  projectId   String
+  reporterEmail String?
+  reason      String
+  details     String?
+  status      AbuseReportStatus @default(OPEN)
+  resolvedBy  String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, status])
+}

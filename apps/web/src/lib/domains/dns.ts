@@ -49,6 +49,7 @@ export function buildDnsInstructions(
   hostname: string,
   verificationToken: string,
   dnsTarget: string,
+  apexIp = '76.76.21.21',
 ): DnsRecordInstruction[] {
   const apex = isApexDomain(hostname);
   const subLabel = apex ? '@' : (hostname.split('.')[0] ?? '@');
@@ -64,8 +65,8 @@ export function buildDnsInstructions(
       ? {
           recordType: 'A',
           name: '@',
-          value: '76.76.21.21',
-          purpose: `Apex routing (or ALIAS/ANAME to ${dnsTarget})`,
+          value: apexIp,
+          purpose: `Apex A record (or ALIAS/ANAME to ${dnsTarget})`,
         }
       : {
           recordType: 'CNAME',
@@ -140,11 +141,34 @@ export async function verifyDomainDnsRecords(
   }
 
   if (txtVerified && routingVerified) {
+    let sslActive = false;
+    try {
+      const tlsProbe = await fetch(`https://${hostname}`, {
+        method: 'HEAD',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(3000),
+      });
+      if (tlsProbe.status < 500) {
+        sslActive = true;
+        details.push(
+          `HTTPS TLS handshake succeeded on https://${hostname} (HTTP ${tlsProbe.status}).`,
+        );
+      } else {
+        details.push(
+          `DNS verified, but https://${hostname} returned HTTP ${tlsProbe.status}. Check edge SSL provisioning.`,
+        );
+      }
+    } catch {
+      details.push(
+        `DNS verified. HTTPS TLS handshake to https://${hostname} is not active yet — bind the domain in your hosting edge (e.g. Vercel Domains) to issue a TLS certificate.`,
+      );
+    }
+
     return {
       txtVerified,
       routingVerified,
       verificationStatus: 'verified',
-      sslStatus: 'active',
+      sslStatus: sslActive ? 'active' : 'pending',
       details,
     };
   }

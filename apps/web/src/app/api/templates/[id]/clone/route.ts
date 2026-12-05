@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { deployProject } from '@/lib/firebase/deployments';
 import { ProjectRepositoryError } from '@/lib/firebase/projects';
 import { getAuthenticatedUser } from '@/lib/firebase/session';
 import { cloneTemplateIntoProject } from '@/lib/firebase/templates';
@@ -23,7 +24,14 @@ export async function POST(request: Request, context: { params: { id: string } }
     }
 
     const project = await cloneTemplateIntoProject(user, context.params.id, parsed.data);
-    return NextResponse.json({ project }, { status: 201 });
+    const deployment = parsed.data.deployImmediately
+      ? await deployProject(user, {
+          projectId: project.id,
+          commitMessage: `One-click template deploy (${context.params.id})`,
+        })
+      : null;
+
+    return NextResponse.json({ project, deployment }, { status: 201 });
   } catch (err: unknown) {
     if (err instanceof ProjectRepositoryError) {
       return NextResponse.json({ error: err.message }, { status: err.status });

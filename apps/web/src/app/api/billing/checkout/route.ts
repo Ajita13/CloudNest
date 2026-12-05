@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { PLAN_CATALOG } from '@/lib/constants/plans';
@@ -128,16 +127,14 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Built-in Sandbox Test Checkout when external gateway keys aren't set
-    const testOrderId = `order_test_${randomBytes(6).toString('hex')}`;
-    return NextResponse.json({
-      mode: 'test_modal',
-      provider: parsed.data.provider,
-      orderId: testOrderId,
-      amountUsd: planEntry.priceMonthlyUsd,
-      amountInrPaise: planEntry.priceMonthlyInrPaise,
-      plan: targetPlan,
-    });
+    // No mock upgrades: require real configured payment gateway keys or enforce Free plan
+    return NextResponse.json(
+      {
+        error:
+          'Paid plan upgrades are disabled. CloudNest enforces Free tier limits (5 projects, 500 MB storage, 1 custom domain).',
+      },
+      { status: 501 },
+    );
   } catch (err) {
     if (err instanceof ProjectRepositoryError) {
       return NextResponse.json({ error: err.message }, { status: err.status });

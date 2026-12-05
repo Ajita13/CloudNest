@@ -51,11 +51,7 @@ export async function POST(request: NextRequest) {
       if (!res.ok || data.payment_status !== 'paid') {
         throw new ProjectRepositoryError('Stripe payment has not been completed.', 402);
       }
-    } else if (
-      provider === 'razorpay' &&
-      !orderId.startsWith('order_test_') &&
-      serverEnv.RAZORPAY_KEY_SECRET
-    ) {
+    } else if (provider === 'razorpay' && serverEnv.RAZORPAY_KEY_SECRET) {
       if (!paymentId || !signature) {
         throw new ProjectRepositoryError('Missing Razorpay payment signature.', 400);
       }
@@ -68,12 +64,20 @@ export async function POST(request: NextRequest) {
       if (expectedBuf.length !== providedBuf.length || !timingSafeEqual(expectedBuf, providedBuf)) {
         throw new ProjectRepositoryError('Invalid Razorpay signature.', 400);
       }
+    } else {
+      return NextResponse.json(
+        {
+          error:
+            'Paid gateway verification is disabled because Stripe/Razorpay keys are not configured.',
+        },
+        { status: 501 },
+      );
     }
 
     const updatedUser = await applyUserPlanUpgrade(
       user.uid,
       plan,
-      `${provider.toUpperCase()} test checkout (${orderId})`,
+      `${provider.toUpperCase()} verified checkout (${orderId})`,
     );
 
     return NextResponse.json({ verified: true, user: updatedUser });

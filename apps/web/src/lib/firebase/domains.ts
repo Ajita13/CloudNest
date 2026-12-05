@@ -6,7 +6,7 @@ import {
   verifyDomainDnsRecords,
   type DnsRecordInstruction,
 } from '@/lib/domains/dns';
-import { getClientEnv } from '@/lib/env';
+import { getClientEnv, getServerEnv } from '@/lib/env';
 import { getAdminDb } from '@/lib/firebase/admin';
 import { ProjectRepositoryError } from '@/lib/firebase/projects';
 import {
@@ -31,13 +31,14 @@ function requireDb() {
 }
 
 function enrichDomain(domain: DomainDoc, proj?: ProjectDoc | null): EnrichedDomain {
+  const apexIp = process.env.CUSTOM_DOMAIN_A_RECORD || '76.76.21.21';
   return {
     ...domain,
     projectName: proj?.name ?? 'CloudNest Site',
     projectSlug: proj?.slug ?? domain.slug ?? domain.projectId,
     dnsRecords:
       domain.type === 'custom'
-        ? buildDnsInstructions(domain.id, domain.verificationToken, domain.dnsTarget)
+        ? buildDnsInstructions(domain.id, domain.verificationToken, domain.dnsTarget, apexIp)
         : [],
   };
 }
@@ -93,9 +94,10 @@ export async function addCustomDomainToProject(
   const customCount = userDomainsSnap.docs.filter(
     (d) => (d.data() as DomainDoc).type === 'custom',
   ).length;
-  if (customCount >= user.limits.maxCustomDomains) {
+  const maxCustomDomains = user.plan === 'pro' ? 10 : user.plan === 'team' ? 50 : 1;
+  if (customCount >= maxCustomDomains) {
     throw new ProjectRepositoryError(
-      `Custom domain limit reached (${user.limits.maxCustomDomains} on ${user.plan} plan).`,
+      `Custom domain limit reached (${maxCustomDomains} on ${user.plan} plan).`,
       403,
     );
   }
@@ -111,7 +113,8 @@ export async function addCustomDomainToProject(
 
   const now = new Date().toISOString();
   const verificationToken = `cloudnest-verify=${randomBytes(12).toString('hex')}`;
-  const dnsTarget = `cname.${rootDomain}`;
+  const serverEnv = getServerEnv();
+  const dnsTarget = serverEnv.CUSTOM_DOMAIN_CNAME_TARGET || 'cname.vercel-dns.com';
 
   const domainDoc = domainDocSchema.parse({
     id: normalized.hostname,

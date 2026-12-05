@@ -335,7 +335,11 @@ export function DomainsManager({ projectId }: DomainsManagerProps) {
                         ) : (
                           <ShieldAlert className="h-3 w-3" aria-hidden="true" />
                         )}
-                        Free SSL: {domain.sslStatus === 'active' ? 'Active' : 'Pending'}
+                        {domain.sslStatus === 'active'
+                          ? 'SSL: Active (HTTPS)'
+                          : domain.verificationStatus === 'verified'
+                            ? 'SSL: Edge Pending'
+                            : 'SSL: Pending DNS'}
                       </Badge>
                     </div>
 

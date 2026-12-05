@@ -233,6 +233,9 @@ export function TemplatesGalleryClient() {
         onCloned={(project) => {
           router.push(`/dashboard/projects/${project.id}?tab=builder`);
         }}
+        onDeployed={(_project, deployment) => {
+          router.push(`/dashboard/deployments/${deployment.id}`);
+        }}
       />
     </div>
   );

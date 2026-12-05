@@ -1,6 +1,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import JSZip from 'jszip';
 import {
+  MAX_FILE_SIZE_BYTES,
+  MAX_ZIP_COMPRESSION_RATIO,
   MAX_ZIP_ENTRIES,
   MAX_ZIP_SIZE_BYTES,
   MAX_ZIP_UNCOMPRESSED_BYTES,
@@ -95,6 +97,25 @@ export async function extractGitHubRepoArchive(
     const zipObj = archive.files[rawName];
     if (!zipObj) continue;
 
+    const internal = (
+      zipObj as JSZip.JSZipObject & {
+        _data?: { uncompressedSize?: number; compressedSize?: number };
+      }
+    )._data;
+    if (typeof internal?.uncompressedSize === 'number') {
+      if (internal.uncompressedSize > MAX_FILE_SIZE_BYTES) {
+        throw new Error(`Repository entry "${targetPath}" exceeds the 25 MB per-file limit.`);
+      }
+      if (
+        typeof internal.compressedSize === 'number' &&
+        internal.compressedSize > 0 &&
+        internal.uncompressedSize > 2 * 1024 * 1024 &&
+        internal.uncompressedSize / internal.compressedSize > MAX_ZIP_COMPRESSION_RATIO
+      ) {
+        throw new Error(`Repository entry "${targetPath}" failed archive safety ratio checks.`);
+      }
+    }
+
     const buffer = await zipObj.async('nodebuffer');
     totalUncompressed += buffer.byteLength;
     if (totalUncompressed > MAX_ZIP_UNCOMPRESSED_BYTES) {
@@ -108,6 +129,13 @@ export async function extractGitHubRepoArchive(
     }
 
     entries.push({ file: validation.file, buffer });
+  }
+
+  const hasRootIndex = entries.some((e) => e.file.path.toLowerCase() === 'index.html');
+  if (entries.length > 0 && !hasRootIndex) {
+    throw new Error(
+      `Imported folder "${outputDir || '/'}" does not contain an index.html entry file. Set the Build Output Folder to where index.html is located (e.g. dist, out, build).`,
+    );
   }
 
   return { entries, rejected };

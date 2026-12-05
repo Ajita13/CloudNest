@@ -70,7 +70,8 @@ function SettingsContent() {
   const searchParams = useSearchParams();
   const toast = useToast();
   const { theme, setTheme } = useTheme();
-  const { user, refreshUser, signOut, actionLoading } = useAuth();
+  const { user, refreshUser, signOut, changePassword, sendPasswordReset, actionLoading } =
+    useAuth();
 
   const rawTab = searchParams.get('tab') as SettingsTab | null;
   const activeTab: SettingsTab = rawTab && VALID_TABS.has(rawTab) ? rawTab : 'profile';
@@ -97,6 +98,10 @@ function SettingsContent() {
   const [activityLogs, setActivityLogs] = useState<ActivityLogDoc[]>([]);
   const [loadingSecurity, setLoadingSecurity] = useState(false);
   const [revokingSessions, setRevokingSessions] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
@@ -627,6 +632,104 @@ function SettingsContent() {
                   Sign out of this browser
                 </Button>
               </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Password Management</CardTitle>
+              <CardDescription>
+                {security?.providers?.includes('password')
+                  ? 'Re-authenticate with your current password to set a new Firebase Auth password.'
+                  : 'Your account currently uses an OAuth provider. Send a password setup link to enable email/password login.'}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {security?.providers?.includes('password') ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (newPassword.length < 6) {
+                      toast.error('New password must be at least 6 characters.');
+                      return;
+                    }
+                    if (newPassword !== confirmPassword) {
+                      toast.error('New password and confirmation do not match.');
+                      return;
+                    }
+                    setChangingPassword(true);
+                    void changePassword(currentPassword, newPassword).then((ok) => {
+                      setChangingPassword(false);
+                      if (ok) {
+                        setCurrentPassword('');
+                        setNewPassword('');
+                        setConfirmPassword('');
+                      }
+                    });
+                  }}
+                  className="grid gap-4 sm:grid-cols-3"
+                >
+                  <Input
+                    label="Current Password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label="New Password"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="At least 6 characters"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label="Confirm Password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    required
+                  />
+                  <div className="sm:col-span-3 flex justify-end">
+                    <Button
+                      type="submit"
+                      variant="default"
+                      loading={changingPassword}
+                      disabled={!currentPassword || newPassword.length < 6 || !confirmPassword}
+                    >
+                      Update Password
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-border bg-background/60 p-4 text-xs text-muted-foreground">
+                  <span>
+                    Signed in via{' '}
+                    <strong className="text-foreground">
+                      {(security?.providers ?? ['google.com']).join(', ')}
+                    </strong>
+                    . Send a password reset link to{' '}
+                    <strong className="text-foreground">{user?.email}</strong> to add password
+                    credentials.
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    loading={actionLoading}
+                    disabled={!user?.email}
+                    onClick={() => {
+                      if (user?.email) void sendPasswordReset(user.email);
+                    }}
+                  >
+                    Send Password Setup Email
+                  </Button>
+                </div>
+              )}
             </CardContent>
           </Card>
 

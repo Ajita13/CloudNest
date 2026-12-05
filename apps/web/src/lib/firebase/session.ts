@@ -77,12 +77,9 @@ export async function upsertUserDocument(
     email: existing.email || baseUser.email,
     photoURL: existing.photoURL ?? (typeof decoded.picture === 'string' ? decoded.picture : null),
     limits: {
-      maxProjects: Math.max(existing.limits?.maxProjects ?? 0, planLimits.maxProjects),
-      maxStorageBytes: Math.max(existing.limits?.maxStorageBytes ?? 0, planLimits.maxStorageBytes),
-      maxCustomDomains: Math.max(
-        existing.limits?.maxCustomDomains ?? 0,
-        planLimits.maxCustomDomains,
-      ),
+      maxProjects: planLimits.maxProjects,
+      maxStorageBytes: planLimits.maxStorageBytes,
+      maxCustomDomains: planLimits.maxCustomDomains,
     },
     createdAt: existing.createdAt ?? now,
     updatedAt: now,

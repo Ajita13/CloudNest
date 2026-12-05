@@ -8,6 +8,7 @@ import {
   Layers,
   Loader2,
   Monitor,
+  Rocket,
   Smartphone,
   Tablet,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import {
   ModalTitle,
 } from '@/components/ui/modal';
 import { useToast } from '@/hooks/use-toast';
+import type { EnrichedDeployment } from '@/lib/firebase/deployments';
 import { slugSchema, type ProjectDoc } from '@/lib/schemas/firestore';
 import type { TemplateDoc } from '@/lib/schemas/templates';
 import { slugifyProjectName } from '@/lib/utils/slug';
@@ -126,16 +128,19 @@ export function UseTemplateModal({
   template,
   onOpenChange,
   onCloned,
+  onDeployed,
 }: {
   template: TemplateDoc | null;
   onOpenChange: (open: boolean) => void;
   onCloned: (project: ProjectDoc) => void;
+  onDeployed?: (project: ProjectDoc, deployment: EnrichedDeployment) => void;
 }) {
   const toast = useToast();
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [slugEdited, setSlugEdited] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingAction, setSubmittingAction] = useState<'draft' | 'deploy' | null>(null);
+  const submitting = submittingAction !== null;
   const [checkingSlug, setCheckingSlug] = useState(false);
   const [slugStatus, setSlugStatus] = useState<{
     checkedSlug: string;
@@ -221,11 +226,10 @@ export function UseTemplateModal({
     slugStatus?.checkedSlug === slug.trim().toLowerCase() &&
     slugStatus.available;
 
-  const handleClone = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!canSubmit) return;
+  const handleClone = async (deployImmediately: boolean) => {
+    if (!canSubmit || submitting) return;
 
-    setSubmitting(true);
+    setSubmittingAction(deployImmediately ? 'deploy' : 'draft');
     try {
       const response = await fetch(`/api/templates/${template.id}/clone`, {
         method: 'POST',
@@ -233,20 +237,31 @@ export function UseTemplateModal({
         body: JSON.stringify({
           name: name.trim(),
           slug: slug.trim().toLowerCase(),
+          deployImmediately,
         }),
       });
-      const data = (await response.json()) as { project?: ProjectDoc; error?: string };
+      const data = (await response.json()) as {
+        project?: ProjectDoc;
+        deployment?: EnrichedDeployment | null;
+        error?: string;
+      };
       if (!response.ok || !data.project) {
         throw new Error(data.error ?? 'Failed to clone template.');
       }
 
-      toast.success(`Cloned "${template.name}" into your workspace!`);
-      onOpenChange(false);
-      onCloned(data.project);
+      if (deployImmediately && data.deployment && onDeployed) {
+        toast.success(`Deployed "${template.name}" live!`);
+        onOpenChange(false);
+        onDeployed(data.project, data.deployment);
+      } else {
+        toast.success(`Cloned "${template.name}" into your workspace!`);
+        onOpenChange(false);
+        onCloned(data.project);
+      }
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'Unable to clone template.');
     } finally {
-      setSubmitting(false);
+      setSubmittingAction(null);
     }
   };
 
@@ -263,7 +278,13 @@ export function UseTemplateModal({
           </ModalDescription>
         </ModalHeader>
 
-        <form onSubmit={(e) => void handleClone(e)} className="space-y-4">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleClone(true);
+          }}
+          className="space-y-4"
+        >
           <Input
             label="Project Name"
             value={name}
@@ -305,14 +326,29 @@ export function UseTemplateModal({
             </div>
           </div>
 
-          <ModalFooter>
+          <ModalFooter className="flex-wrap gap-2">
             <ModalClose asChild>
               <Button type="button" variant="ghost" disabled={submitting}>
                 Cancel
               </Button>
             </ModalClose>
-            <Button type="submit" variant="gradient" disabled={!canSubmit} loading={submitting}>
-              Clone &amp; Open Builder
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!canSubmit || submitting}
+              loading={submittingAction === 'draft'}
+              onClick={() => void handleClone(false)}
+            >
+              Clone as Draft
+            </Button>
+            <Button
+              type="submit"
+              variant="default"
+              disabled={!canSubmit || submitting}
+              loading={submittingAction === 'deploy'}
+            >
+              <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
+              One-Click Deploy
             </Button>
           </ModalFooter>
         </form>

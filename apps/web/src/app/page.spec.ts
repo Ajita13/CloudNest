@@ -259,6 +259,13 @@ describe('CloudNest foundation, auth, projects & files contracts', () => {
         slug: 'my-portfolio',
       }).success,
     ).toBe(true);
+    expect(
+      cloneTemplateInputSchema.parse({
+        name: 'Live Portfolio',
+        slug: 'live-portfolio',
+        deployImmediately: true,
+      }).deployImmediately,
+    ).toBe(true);
   });
 
   it('optimizes HTML, CSS, JS, and SVG deployment assets', () => {
@@ -303,6 +310,13 @@ describe('CloudNest foundation, auth, projects & files contracts', () => {
     expect(extracted.entries.map((e) => e.file.path)).toEqual(['index.html']);
     expect(extracted.rejected).toHaveLength(1);
     expect(extracted.rejected[0]?.path).toBe('.env');
+
+    const noIndexBuf = await (async () => {
+      const z2 = new JSZip();
+      z2.file('acme-site-abc123/dist/styles.css', 'body{}');
+      return z2.generateAsync({ type: 'nodebuffer' });
+    })();
+    await expect(extractGitHubRepoArchive(noIndexBuf, 'dist')).rejects.toThrow(/index\.html/i);
   });
 
   it('normalizes custom domains and builds DNS instructions for apex and subdomains', () => {

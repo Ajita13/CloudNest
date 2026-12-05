@@ -9,6 +9,7 @@ const optionalNonEmpty = z
 export const clientEnvSchema = z.object({
   NEXT_PUBLIC_APP_URL: z.string().url().default('http://localhost:3000'),
   NEXT_PUBLIC_ROOT_DOMAIN: z.string().trim().min(1).default('cloudnest.app'),
+  NEXT_PUBLIC_SITES_ORIGIN: optionalNonEmpty,
   NEXT_PUBLIC_FIREBASE_API_KEY: optionalNonEmpty,
   NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: optionalNonEmpty,
   NEXT_PUBLIC_FIREBASE_PROJECT_ID: optionalNonEmpty,
@@ -24,6 +25,7 @@ export function getClientEnv(): ClientEnv {
   return clientEnvSchema.parse({
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
     NEXT_PUBLIC_ROOT_DOMAIN: process.env.NEXT_PUBLIC_ROOT_DOMAIN,
+    NEXT_PUBLIC_SITES_ORIGIN: process.env.NEXT_PUBLIC_SITES_ORIGIN,
     NEXT_PUBLIC_FIREBASE_API_KEY: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
     NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
     NEXT_PUBLIC_FIREBASE_PROJECT_ID: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
@@ -61,6 +63,10 @@ export const serverEnvSchema = z.object({
   STRIPE_SECRET_KEY: optionalNonEmpty,
   RAZORPAY_KEY_ID: optionalNonEmpty,
   RAZORPAY_KEY_SECRET: optionalNonEmpty,
+  GEMINI_API_KEY: optionalNonEmpty,
+  GEMINI_MODEL: optionalNonEmpty,
+  CUSTOM_DOMAIN_CNAME_TARGET: optionalNonEmpty,
+  CUSTOM_DOMAIN_A_RECORD: optionalNonEmpty,
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
@@ -88,6 +94,10 @@ export function getServerEnv(): ServerEnv {
     STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,
     RAZORPAY_KEY_ID: process.env.RAZORPAY_KEY_ID,
     RAZORPAY_KEY_SECRET: process.env.RAZORPAY_KEY_SECRET,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GEMINI_MODEL: process.env.GEMINI_MODEL,
+    CUSTOM_DOMAIN_CNAME_TARGET: process.env.CUSTOM_DOMAIN_CNAME_TARGET,
+    CUSTOM_DOMAIN_A_RECORD: process.env.CUSTOM_DOMAIN_A_RECORD,
   });
 }
 

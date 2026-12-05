@@ -13,12 +13,15 @@ import { useRouter } from 'next/navigation';
 import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut as firebaseSignOut,
+  updatePassword,
   updateProfile,
   type AuthProvider as FirebaseAuthProvider,
   type User as FirebaseUser,
@@ -44,6 +47,7 @@ export interface AuthContextValue {
   signInWithEmail: (email: string, password: string) => Promise<boolean>;
   signUpWithEmail: (name: string, email: string, password: string) => Promise<boolean>;
   sendPasswordReset: (email: string) => Promise<boolean>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
   signOut: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -212,6 +216,32 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
     [toast],
   );
 
+  const changePassword = useCallback(
+    async (currentPassword: string, newPassword: string): Promise<boolean> => {
+      const auth = getFirebaseClientAuth();
+      const currentUser = auth?.currentUser;
+      if (!auth || !currentUser || !currentUser.email) {
+        toast.error('Please sign in again before changing your password.');
+        return false;
+      }
+
+      setActionLoading(true);
+      try {
+        const credential = EmailAuthProvider.credential(currentUser.email, currentPassword);
+        await reauthenticateWithCredential(currentUser, credential);
+        await updatePassword(currentUser, newPassword);
+        toast.success('Password updated successfully.');
+        return true;
+      } catch (error: unknown) {
+        toast.error(getAuthErrorMessage(error));
+        return false;
+      } finally {
+        setActionLoading(false);
+      }
+    },
+    [toast],
+  );
+
   const signInWithEmail = useCallback(
     async (email: string, password: string): Promise<boolean> => {
       const auth = getFirebaseClientAuth();
@@ -310,6 +340,7 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
       signInWithEmail,
       signUpWithEmail,
       sendPasswordReset,
+      changePassword,
       signOut,
       refreshUser,
     }),
@@ -324,6 +355,7 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
       signInWithEmail,
       signUpWithEmail,
       sendPasswordReset,
+      changePassword,
       signOut,
       refreshUser,
     ],

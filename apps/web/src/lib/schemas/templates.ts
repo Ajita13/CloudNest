@@ -42,6 +42,7 @@ export const cloneTemplateInputSchema = z.object({
     .min(2, 'Project name must be at least 2 characters')
     .max(80, 'Project name must be 80 characters or fewer'),
   slug: slugSchema,
+  deployImmediately: z.boolean().default(false),
 });
 
 export type CloneTemplateInput = z.infer<typeof cloneTemplateInputSchema>;

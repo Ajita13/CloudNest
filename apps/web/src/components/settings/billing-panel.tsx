@@ -2,19 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Check, CreditCard, ShieldCheck, Sparkles, Zap } from 'lucide-react';
+import { Check, CreditCard, ShieldCheck } from 'lucide-react';
 import { ErrorState } from '@/components/shared/error-state';
 import { PageSkeleton } from '@/components/shared/page-skeleton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { PLAN_CATALOG } from '@/lib/constants/plans';
@@ -24,12 +17,11 @@ import { formatBytes } from '@/lib/utils/format';
 
 type CheckoutProvider = 'razorpay' | 'stripe';
 
-interface TestCheckoutState {
-  plan: UserDoc['plan'];
-  provider: CheckoutProvider;
-  orderId: string;
-  amountUsd: number;
-  amountInrPaise: number;
+interface ExtendedBillingUsage extends BillingUsageSnapshot {
+  gatewaysConfigured?: {
+    stripe: boolean;
+    razorpay: boolean;
+  };
 }
 
 function UsageMeter({
@@ -68,20 +60,18 @@ export function BillingPanel() {
   const toast = useToast();
   const searchParams = useSearchParams();
   const { refreshUser } = useAuth();
-  const [usageData, setUsageData] = useState<BillingUsageSnapshot | null>(null);
+  const [usageData, setUsageData] = useState<ExtendedBillingUsage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [provider, setProvider] = useState<CheckoutProvider>('razorpay');
+  const [provider, setProvider] = useState<CheckoutProvider>('stripe');
   const [busyPlan, setBusyPlan] = useState<UserDoc['plan'] | null>(null);
-  const [testCheckout, setTestCheckout] = useState<TestCheckoutState | null>(null);
-  const [verifying, setVerifying] = useState(false);
 
   const loadUsage = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/billing/usage', { cache: 'no-store' });
-      const data = (await res.json()) as BillingUsageSnapshot & { error?: string };
+      const data = (await res.json()) as ExtendedBillingUsage & { error?: string };
       if (!res.ok) {
         throw new Error(data.error ?? 'Failed to load billing usage.');
       }
@@ -97,7 +87,6 @@ export function BillingPanel() {
     void loadUsage();
   }, [loadUsage]);
 
-  // Verify Stripe Checkout redirect return if ?session_id=... is present
   useEffect(() => {
     const sessionId = searchParams.get('session_id');
     const returnedPlan = searchParams.get('plan') as UserDoc['plan'] | null;
@@ -135,11 +124,8 @@ export function BillingPanel() {
       });
 
       const data = (await res.json()) as {
-        mode?: 'instant' | 'redirect' | 'razorpay' | 'test_modal';
+        mode?: 'instant' | 'redirect' | 'razorpay';
         checkoutUrl?: string;
-        orderId?: string;
-        amountUsd?: number;
-        amountInrPaise?: number;
         error?: string;
       };
 
@@ -158,47 +144,11 @@ export function BillingPanel() {
         return;
       }
 
-      if (data.orderId) {
-        setTestCheckout({
-          plan: targetPlan,
-          provider,
-          orderId: data.orderId,
-          amountUsd: data.amountUsd ?? 19,
-          amountInrPaise: data.amountInrPaise ?? 149900,
-        });
-      }
+      throw new Error('Payment gateway client checkout is not initialized on this host.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Unable to start checkout.');
     } finally {
       setBusyPlan(null);
-    }
-  };
-
-  const handleConfirmTestPayment = async () => {
-    if (!testCheckout) return;
-    setVerifying(true);
-    try {
-      const res = await fetch('/api/billing/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          plan: testCheckout.plan,
-          provider: testCheckout.provider,
-          orderId: testCheckout.orderId,
-          paymentId: `pay_test_${Date.now()}`,
-        }),
-      });
-      const data = (await res.json()) as { verified?: boolean; error?: string };
-      if (!res.ok || !data.verified) {
-        throw new Error(data.error ?? 'Payment verification failed.');
-      }
-      toast.success(`Upgraded to ${testCheckout.plan.toUpperCase()}! Limits updated in Firestore.`);
-      setTestCheckout(null);
-      await Promise.all([refreshUser(), loadUsage()]);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Verification failed.');
-    } finally {
-      setVerifying(false);
     }
   };
 
@@ -213,6 +163,9 @@ export function BillingPanel() {
   const activePlan = usageData?.plan ?? 'free';
   const limits = usageData?.limits;
   const usage = usageData?.usage;
+  const paidGatewayAvailable = Boolean(
+    usageData?.gatewaysConfigured?.stripe || usageData?.gatewaysConfigured?.razorpay,
+  );
 
   const storagePercent =
     limits && usage && limits.maxStorageBytes > 0
@@ -233,7 +186,7 @@ export function BillingPanel() {
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <CardTitle>Current Usage & Quotas</CardTitle>
+            <CardTitle>Current Usage &amp; Quotas</CardTitle>
             <CardDescription>
               Real-time Firestore resource allocation for your active{' '}
               <span className="font-semibold capitalize text-foreground">{activePlan}</span> tier.
@@ -265,31 +218,45 @@ export function BillingPanel() {
         </CardContent>
       </Card>
 
-      {/* Gateway Mode Selector */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-border/80 bg-card/60 p-4 sm:flex-row sm:items-center sm:justify-between">
+      {/* Honest Gateway Notice */}
+      <div className="flex flex-col gap-3 rounded-[14px] border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2.5 text-sm">
-          <CreditCard className="h-4 w-4 text-primary" />
-          <span className="font-medium text-foreground">Test-Mode Checkout Gateway</span>
+          {paidGatewayAvailable ? (
+            <CreditCard className="h-4 w-4 text-[#E5142B]" aria-hidden="true" />
+          ) : (
+            <ShieldCheck className="h-4 w-4 text-[#E5142B]" aria-hidden="true" />
+          )}
+          <span className="font-medium text-foreground">
+            {paidGatewayAvailable
+              ? 'Payment Gateway Configured'
+              : 'Free Plan Enforced — Paid Upgrades Disabled'}
+          </span>
           <Badge variant="outline" className="text-[11px]">
-            Sandbox Safe
+            {paidGatewayAvailable ? 'Live Verification' : 'No Mock Billing'}
           </Badge>
         </div>
-        <div className="inline-flex rounded-xl border border-border bg-background/60 p-1">
-          {(['razorpay', 'stripe'] as const).map((gw) => (
-            <button
-              key={gw}
-              type="button"
-              onClick={() => setProvider(gw)}
-              className={`rounded-lg px-3 py-1 text-xs font-medium capitalize transition-colors ${
-                provider === gw
-                  ? 'bg-[#E5142B] text-white'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {gw} (Test)
-            </button>
-          ))}
-        </div>
+        {paidGatewayAvailable ? (
+          <div className="inline-flex rounded-xl border border-border bg-background/60 p-1">
+            {(['stripe', 'razorpay'] as const).map((gw) => (
+              <button
+                key={gw}
+                type="button"
+                onClick={() => setProvider(gw)}
+                className={`rounded-lg px-3 py-1 text-xs font-medium capitalize transition-colors ${
+                  provider === gw
+                    ? 'bg-[#E5142B] text-white'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {gw}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span className="text-xs text-muted-foreground">
+            Quotas enforced at 5 projects, 500 MB storage, and 1 custom domain.
+          </span>
+        )}
       </div>
 
       {/* Plan Cards */}
@@ -297,6 +264,7 @@ export function BillingPanel() {
         {PLAN_CATALOG.map((plan) => {
           const isCurrent = plan.id === activePlan;
           const highlighted = plan.id === 'pro';
+          const upgradeBlocked = plan.id !== 'free' && !paidGatewayAvailable;
           return (
             <Card
               key={plan.id}
@@ -318,12 +286,6 @@ export function BillingPanel() {
                       ${plan.priceMonthlyUsd}
                     </span>
                     <span className="text-xs text-muted-foreground"> / month</span>
-                    {plan.priceMonthlyInrPaise > 0 && (
-                      <p className="mt-1 text-[11px] text-muted-foreground">
-                        or ₹{(plan.priceMonthlyInrPaise / 100).toLocaleString('en-IN')}/mo via
-                        Razorpay
-                      </p>
-                    )}
                   </div>
                 </CardHeader>
 
@@ -331,7 +293,7 @@ export function BillingPanel() {
                   <ul className="space-y-2.5 text-sm">
                     {plan.features.map((feat) => (
                       <li key={feat} className="flex items-start gap-2.5 text-muted-foreground">
-                        <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                        <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
                         <span>{feat}</span>
                       </li>
                     ))}
@@ -344,98 +306,23 @@ export function BillingPanel() {
                   type="button"
                   variant={isCurrent ? 'outline' : highlighted ? 'default' : 'secondary'}
                   className="w-full"
-                  disabled={isCurrent || busyPlan !== null}
+                  disabled={isCurrent || upgradeBlocked || busyPlan !== null}
                   loading={busyPlan === plan.id}
                   onClick={() => void handleSelectPlan(plan.id)}
                 >
                   {isCurrent
                     ? 'Current Plan'
-                    : plan.id === 'free'
-                      ? 'Switch to Free'
-                      : `Upgrade to ${plan.name}`}
+                    : upgradeBlocked
+                      ? 'Billing Gateway Not Configured'
+                      : plan.id === 'free'
+                        ? 'Switch to Free'
+                        : `Upgrade to ${plan.name}`}
                 </Button>
               </div>
             </Card>
           );
         })}
       </div>
-
-      {/* Embedded Sandbox Test Checkout Modal */}
-      <Dialog
-        open={Boolean(testCheckout)}
-        onOpenChange={(open) => {
-          if (!open && !verifying) setTestCheckout(null);
-        }}
-      >
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <div className="flex items-center gap-2">
-              <Badge variant="outline" className="gap-1">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                {testCheckout?.provider === 'stripe' ? 'Stripe Test Mode' : 'Razorpay Test Mode'}
-              </Badge>
-            </div>
-            <DialogTitle className="pt-2">
-              Complete CloudNest {testCheckout?.plan.toUpperCase()} Upgrade
-            </DialogTitle>
-            <DialogDescription>
-              No real money is charged. Simulate checkout approval to unlock higher storage and
-              project limits in Firestore.
-            </DialogDescription>
-          </DialogHeader>
-
-          {testCheckout && (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-border/80 bg-background/60 p-4 text-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Order ID</span>
-                  <code className="font-mono text-xs">{testCheckout.orderId}</code>
-                </div>
-                <div className="mt-2 flex items-center justify-between">
-                  <span className="text-muted-foreground">Test Instrument</span>
-                  <span className="font-mono text-xs">
-                    {testCheckout.provider === 'razorpay'
-                      ? 'success@razorpay (UPI Test)'
-                      : '4242 •••• •••• 4242'}
-                  </span>
-                </div>
-                <div className="mt-3 flex items-center justify-between border-t border-border/60 pt-3 font-semibold">
-                  <span>Total (Test Charge)</span>
-                  <span>
-                    {testCheckout.provider === 'razorpay'
-                      ? `₹${(testCheckout.amountInrPaise / 100).toLocaleString('en-IN')}`
-                      : `$${testCheckout.amountUsd}.00`}
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setTestCheckout(null)}
-                  disabled={verifying}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  loading={verifying}
-                  onClick={() => void handleConfirmTestPayment()}
-                >
-                  <Zap className="mr-1.5 h-4 w-4" />
-                  Approve Test Payment
-                </Button>
-              </div>
-
-              <p className="flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
-                <Sparkles className="h-3 w-3 text-primary" />
-                Set STRIPE_SECRET_KEY or RAZORPAY_KEY_ID/SECRET to use hosted test gateways.
-              </p>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

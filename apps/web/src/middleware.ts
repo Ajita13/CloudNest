@@ -2,6 +2,13 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { verifyFirebaseTokenInEdge } from '@/lib/firebase/edge-verify';
 import { verifyCsrfOrigin } from '@/lib/security/csrf';
 import {
+  extractHostname,
+  extractSubdomainSlug as parseSubdomainSlug,
+  isBlockedOnUserSiteOrigin,
+  isDedicatedSitesOriginHost,
+  normalizeOriginUrl,
+} from '@/lib/security/origin-isolation';
+import {
   buildRateLimitHeaders,
   checkRateLimit,
   getApiRateLimitConfig,
@@ -9,7 +16,6 @@ import {
 
 const SESSION_COOKIE_NAME = process.env.SESSION_COOKIE_NAME || 'cloudnest_session';
 const ROOT_DOMAIN = (process.env.NEXT_PUBLIC_ROOT_DOMAIN || 'cloudnest.app').toLowerCase();
-const SYSTEM_SUBDOMAINS = new Set(['www', 'app', 'api', 'admin']);
 
 const customHostCache = new Map<string, { slug: string | null; expiresAt: number }>();
 
@@ -35,26 +41,7 @@ function isPlatformPreviewHost(hostname: string): boolean {
 
 /** Extracts a site slug from `<slug>.localhost` or `<slug>.<rootDomain>` if present. */
 export function extractSubdomainSlug(hostHeader: string | null): string | null {
-  if (!hostHeader) return null;
-  const host = hostHeader.split(':')[0]?.toLowerCase().trim();
-  if (!host) return null;
-
-  if (host.endsWith('.localhost')) {
-    const sub = host.slice(0, -'.localhost'.length);
-    if (sub && !sub.includes('.') && !SYSTEM_SUBDOMAINS.has(sub)) {
-      return sub;
-    }
-    return null;
-  }
-
-  if (host.endsWith(`.${ROOT_DOMAIN}`)) {
-    const sub = host.slice(0, -(ROOT_DOMAIN.length + 1));
-    if (sub && !sub.includes('.') && !SYSTEM_SUBDOMAINS.has(sub)) {
-      return sub;
-    }
-  }
-
-  return null;
+  return parseSubdomainSlug(hostHeader, ROOT_DOMAIN);
 }
 
 async function resolveCustomHostInEdge(request: NextRequest, host: string): Promise<string | null> {
@@ -86,6 +73,40 @@ async function resolveCustomHostInEdge(request: NextRequest, host: string): Prom
  */
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  const rawHostHeader = request.headers.get('x-forwarded-host') || request.headers.get('host');
+  const firstHost = rawHostHeader?.split(',')[0] ?? null;
+  const cleanHost = extractHostname(firstHost);
+  const subdomainSlug = extractSubdomainSlug(firstHost);
+  const sitesOrigin = normalizeOriginUrl(process.env.NEXT_PUBLIC_SITES_ORIGIN);
+  const isDedicatedSitesHost = isDedicatedSitesOriginHost({
+    hostHeader: firstHost,
+    sitesOrigin,
+    appUrl: process.env.NEXT_PUBLIC_APP_URL,
+  });
+
+  // 0) Isolate user-site origins: block dashboard, auth, and private workspace APIs on dedicated site/custom hosts
+  const isWildcardOrSitesHost = isDedicatedSitesHost || Boolean(subdomainSlug);
+  if (isWildcardOrSitesHost && isBlockedOnUserSiteOrigin(pathname)) {
+    if (pathname.startsWith('/api/')) {
+      return NextResponse.json(
+        { error: 'Dashboard and workspace APIs are blocked on user-site origins.' },
+        { status: 403 },
+      );
+    }
+    return new NextResponse('Not Found', { status: 404 });
+  }
+
+  // On the dedicated sites origin root (`/`), avoid serving the CloudNest SaaS app/login
+  if (isDedicatedSitesHost && pathname === '/') {
+    const appTarget =
+      normalizeOriginUrl(process.env.NEXT_PUBLIC_APP_URL) || 'https://cloudnest.app';
+    return NextResponse.redirect(appTarget, 307);
+  }
+
+  // On the main dashboard origin, redirect direct `/s/<slug>` hits to the separate sites origin when configured
+  if (!isDedicatedSitesHost && !subdomainSlug && sitesOrigin && pathname.startsWith('/s/')) {
+    return NextResponse.redirect(new URL(`${pathname}${search}`, sitesOrigin), 307);
+  }
 
   if (pathname.startsWith('/api/')) {
     // 1) Block untrusted site-preview contexts from querying private dashboard APIs
@@ -143,19 +164,28 @@ export async function middleware(request: NextRequest) {
   }
 
   if (!pathname.startsWith('/_next/') && !pathname.startsWith('/s/')) {
-    const rawHost = request.headers.get('x-forwarded-host') || request.headers.get('host');
-    const cleanHost = rawHost?.split(',')[0]?.split(':')[0]?.toLowerCase().trim() ?? '';
-    const subdomainSlug = extractSubdomainSlug(rawHost?.split(',')[0] ?? null);
-
     if (subdomainSlug) {
       const targetPath =
         pathname === '/' ? `/s/${subdomainSlug}` : `/s/${subdomainSlug}${pathname}`;
       return NextResponse.rewrite(new URL(`${targetPath}${search}`, request.url));
     }
 
-    if (cleanHost && !getAppHostnames().has(cleanHost) && !isPlatformPreviewHost(cleanHost)) {
+    if (
+      cleanHost &&
+      !isDedicatedSitesHost &&
+      !getAppHostnames().has(cleanHost) &&
+      !isPlatformPreviewHost(cleanHost)
+    ) {
       const customSlug = await resolveCustomHostInEdge(request, cleanHost);
       if (customSlug) {
+        if (isBlockedOnUserSiteOrigin(pathname)) {
+          return pathname.startsWith('/api/')
+            ? NextResponse.json(
+                { error: 'Dashboard and workspace APIs are blocked on custom site domains.' },
+                { status: 403 },
+              )
+            : new NextResponse('Not Found', { status: 404 });
+        }
         const targetPath = pathname === '/' ? `/s/${customSlug}` : `/s/${customSlug}${pathname}`;
         return NextResponse.rewrite(new URL(`${targetPath}${search}`, request.url));
       }

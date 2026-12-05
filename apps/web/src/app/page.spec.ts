@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
 import { FirebaseError } from 'firebase/app';
 import JSZip from 'jszip';
 import { ACCENT_COLOR_PRESETS, GB, MB, PLAN_CATALOG, PLAN_LIMITS } from '@/lib/constants/plans';
@@ -42,6 +44,17 @@ import { extractSubdomainSlug } from '@/middleware';
 import { verifyCsrfOrigin } from '@/lib/security/csrf';
 import { buildSiteSecurityHeaders } from '@/lib/security/headers';
 import { buildRateLimitHeaders, checkRateLimit } from '@/lib/security/rate-limit';
+import {
+  buildPublicSiteUrl,
+  isBlockedOnUserSiteOrigin,
+  isDedicatedSitesOriginHost,
+} from '@/lib/security/origin-isolation';
+import {
+  DEV_FALLBACK_AES_SEED,
+  decryptAesGcmWithCandidateSeeds,
+  encryptAesGcmWithSeed,
+  resolveEncryptionSeed,
+} from '@/lib/crypto/aes-gcm';
 import {
   buildDeploymentDiagnosisPrompt,
   sanitizeLogTextForAi,
@@ -513,5 +526,113 @@ describe('CloudNest foundation, auth, projects & files contracts', () => {
     });
     expect(prompt).toContain('Missing root index.html');
     expect(prompt).not.toContain('ghp_1234567890');
+  });
+
+  it('requires ENV_ENCRYPTION_KEY in production while decrypting legacy encrypted secrets', () => {
+    expect(() =>
+      resolveEncryptionSeed({
+        nodeEnv: 'production',
+        envEncryptionKey: undefined,
+        adminPrivateKey: 'legacy-admin-key-material',
+      }),
+    ).toThrow(/ENV_ENCRYPTION_KEY is required in production/i);
+
+    expect(() =>
+      resolveEncryptionSeed({
+        nodeEnv: 'production',
+        envEncryptionKey: 'too-short',
+      }),
+    ).toThrow(/at least 16 characters/i);
+
+    const newKey = resolveEncryptionSeed({
+      nodeEnv: 'production',
+      envEncryptionKey: 'prod-encryption-secret-at-least-32-chars',
+    });
+    expect(newKey).toBe('prod-encryption-secret-at-least-32-chars');
+
+    // Simulate legacy secret encrypted with dev fallback before ENV_ENCRYPTION_KEY was added
+    const legacyPayload = encryptAesGcmWithSeed('gho_legacy_oauth_token', DEV_FALLBACK_AES_SEED);
+    const recovered = decryptAesGcmWithCandidateSeeds(legacyPayload, [
+      newKey,
+      DEV_FALLBACK_AES_SEED,
+    ]);
+    expect(recovered).toBe('gho_legacy_oauth_token');
+  });
+
+  it('isolates dedicated user-site origins and keeps Referrer-Policy working on served sites', () => {
+    expect(
+      isDedicatedSitesOriginHost({
+        hostHeader: 'sites.cloudnest.vercel.app',
+        sitesOrigin: 'https://sites.cloudnest.vercel.app',
+        appUrl: 'https://cloudnest.vercel.app',
+      }),
+    ).toBe(true);
+
+    expect(
+      isDedicatedSitesOriginHost({
+        hostHeader: 'cloudnest.vercel.app',
+        sitesOrigin: 'https://sites.cloudnest.vercel.app',
+        appUrl: 'https://cloudnest.vercel.app',
+      }),
+    ).toBe(false);
+
+    expect(isBlockedOnUserSiteOrigin('/dashboard')).toBe(true);
+    expect(isBlockedOnUserSiteOrigin('/dashboard/projects')).toBe(true);
+    expect(isBlockedOnUserSiteOrigin('/login')).toBe(true);
+    expect(isBlockedOnUserSiteOrigin('/api/projects')).toBe(true);
+    expect(isBlockedOnUserSiteOrigin('/api/deployments/dep_1/rollback')).toBe(true);
+    expect(isBlockedOnUserSiteOrigin('/api/track')).toBe(false);
+    expect(isBlockedOnUserSiteOrigin('/api/health')).toBe(false);
+    expect(isBlockedOnUserSiteOrigin('/s/my-site')).toBe(false);
+
+    expect(buildPublicSiteUrl('aurora-studio', 'https://sites.cloudnest.vercel.app/')).toBe(
+      'https://sites.cloudnest.vercel.app/s/aurora-studio',
+    );
+    expect(buildPublicSiteUrl('aurora-studio', '')).toBe('/s/aurora-studio');
+
+    const siteHeaders = buildSiteSecurityHeaders({ isPreviewIframe: false });
+    expect(siteHeaders['Referrer-Policy']).toBe('strict-origin-when-cross-origin');
+    expect(buildSiteSecurityHeaders({ isPreviewIframe: true })['Referrer-Policy']).toBe(
+      'same-origin',
+    );
+  });
+
+  it('requires root index.html in strict ZIP uploads and blocks Firestore/Storage public-read bypasses', async () => {
+    const zipNoIndex = new JSZip();
+    zipNoIndex.file('styles/app.css', 'body { color: red; }');
+    const zipBuffer = await zipNoIndex.generateAsync({ type: 'nodebuffer' });
+
+    await expect(extractValidatedZipEntries(zipBuffer, { requireIndexHtml: true })).rejects.toThrow(
+      /index\.html/i,
+    );
+
+    const firestoreRules = readFileSync(resolvePath(process.cwd(), 'firestore.rules'), 'utf8');
+    expect(firestoreRules).toContain('allow create, delete: if false;');
+    expect(firestoreRules).toMatch(/match \/projects\/\{projectId\}[\s\S]*allow write: if false;/);
+    expect(firestoreRules).toMatch(
+      /match \/api_keys\/\{keyId\}[\s\S]*allow read, write: if false;/,
+    );
+    expect(firestoreRules).toMatch(
+      /match \/projectEnvVars\/\{varId\}[\s\S]*allow read, write: if false;/,
+    );
+
+    const storageRules = readFileSync(resolvePath(process.cwd(), 'storage.rules'), 'utf8');
+    expect(storageRules).not.toContain('|| true');
+    expect(storageRules).toContain('match /users/{ownerId}/staging/{projectId}/{uploadFile}');
+    expect(storageRules).toMatch(
+      /match \/users\/\{ownerId\}\/projects\/\{projectId\}\/\{allPaths=\*\*\}[\s\S]*allow write: if false;/,
+    );
+  });
+
+  it('enforces per-user AI rate limiting window', () => {
+    const key = `ai:test-user-${Date.now()}`;
+    const cfg = { limit: 10, windowMs: 3_600_000 };
+    for (let i = 0; i < 10; i++) {
+      expect(checkRateLimit(key, cfg, 1_000_000 + i).allowed).toBe(true);
+    }
+    const blocked = checkRateLimit(key, cfg, 1_000_020);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.retryAfterSeconds).toBeGreaterThan(0);
+    expect(checkRateLimit(key, cfg, 1_000_000 + 3_600_005).allowed).toBe(true);
   });
 });

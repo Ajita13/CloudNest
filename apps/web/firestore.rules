@@ -9,33 +9,26 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    // Users can only read/update safe profile preferences; uid, plan, storageUsed, and limits are server-managed
+    // Users can read/update safe preferences; creation, deletions, plan, storageUsed, and limits are strictly server-managed
     match /users/{uid} {
       allow read: if isOwner(uid);
-      allow create: if isOwner(uid)
-        && request.resource.data.uid == uid
-        && request.resource.data.plan == 'free'
-        && request.resource.data.storageUsed == 0;
+      allow create, delete: if false;
       allow update: if isOwner(uid)
         && request.resource.data.uid == uid
         && request.resource.data.plan == resource.data.plan
         && request.resource.data.storageUsed == resource.data.storageUsed
         && request.resource.data.limits == resource.data.limits;
-      allow delete: if false;
     }
 
-    // Projects & nested builder/file docs are strictly scoped to their owner; ownerId cannot be reassigned
+    // Projects and files are strictly owner-readable; all writes go through verified server APIs enforcing quotas & validation
     match /projects/{projectId} {
       allow read: if isSignedIn() && resource.data.ownerId == request.auth.uid;
-      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
-      allow update: if isSignedIn()
-        && resource.data.ownerId == request.auth.uid
-        && request.resource.data.ownerId == resource.data.ownerId;
-      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow write: if false;
 
       match /files/{fileId} {
-        allow read, write: if isSignedIn()
+        allow read: if isSignedIn()
           && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow write: if false;
       }
 
       match /env/{varId} {
@@ -43,7 +36,6 @@ service cloud.firestore {
       }
     }
 
-    // Server-managed collections: owners can read their own metadata, all mutations go through verified API routes
     match /files/{fileId} {
       allow read: if isSignedIn() && resource.data.ownerId == request.auth.uid;
       allow write: if false;

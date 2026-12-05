@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { PLAN_LIMITS } from '@/lib/constants/plans';
 import { getClientEnv, getServerEnv } from '@/lib/env';
 import { getAdminDb, getAdminStorage } from '@/lib/firebase/admin';
+import { buildPublicSiteUrl } from '@/lib/security/origin-isolation';
 import {
   projectDocSchema,
   type DeploymentDoc,
@@ -53,7 +54,7 @@ function normalizeProject(id: string, raw: Partial<ProjectDoc>, fallbackOwner: s
     activeDeploymentId: raw.activeDeploymentId ?? null,
     latestDeploymentId: raw.latestDeploymentId ?? null,
     status: raw.status ?? 'draft',
-    liveUrl: raw.liveUrl ?? `/s/${slug}`,
+    liveUrl: buildPublicSiteUrl(slug),
     thumbnailUrl: raw.thumbnailUrl ?? null,
     totalBytes: raw.totalBytes ?? 0,
     createdAt: toIsoString(raw.createdAt, nowIso),

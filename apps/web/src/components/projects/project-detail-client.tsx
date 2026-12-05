@@ -213,10 +213,14 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
           <button
             type="button"
             onClick={() => {
+              const targetUrl =
+                project.liveUrl.startsWith('http://') || project.liveUrl.startsWith('https://')
+                  ? project.liveUrl
+                  : `${window.location.origin}${project.liveUrl}`;
               void navigator.clipboard
-                ?.writeText(`${window.location.origin}${project.liveUrl}`)
-                .then(() => toast.success(`Copied ${project.liveUrl}`))
-                .catch(() => toast.info(project.liveUrl));
+                ?.writeText(targetUrl)
+                .then(() => toast.success(`Copied ${targetUrl}`))
+                .catch(() => toast.info(targetUrl));
             }}
             className="inline-flex items-center gap-1.5 font-mono text-xs text-[#E5142B] hover:underline"
           >

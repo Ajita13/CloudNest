@@ -30,7 +30,7 @@ export function buildSiteSecurityHeaders(
   return {
     'Content-Security-Policy': cspDirectives.join('; '),
     'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
+    'Referrer-Policy': options.isPreviewIframe ? 'same-origin' : 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
     'X-Frame-Options': 'SAMEORIGIN',
   };

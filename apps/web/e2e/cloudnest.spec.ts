@@ -96,6 +96,24 @@ test.describe('CloudNest QA & Security E2E Suite', () => {
 
     const unauthAiAssist = await request.post('/api/deployments/dep_demo/assist');
     expect(unauthAiAssist.status()).toBe(401);
+
+    const unauthRollback = await request.post('/api/deployments/dep_demo/rollback');
+    expect(unauthRollback.status()).toBe(401);
+
+    // 4) User-site wildcard/dedicated origins block dashboard UI and workspace APIs
+    const blockedDashOnSiteHost = await request.get('/dashboard', {
+      headers: { host: 'demo-site.cloudnest.app' },
+    });
+    expect(blockedDashOnSiteHost.status()).toBe(404);
+
+    const blockedApiOnSiteHost = await request.post('/api/projects', {
+      headers: {
+        host: 'demo-site.cloudnest.app',
+        'content-type': 'application/json',
+      },
+      data: { name: 'Isolated Check', slug: 'isolated-check', sourceType: 'blank' },
+    });
+    expect(blockedApiOnSiteHost.status()).toBe(403);
   });
 
   test('authenticated user flow: create project, upload file, and deploy when E2E_SESSION_COOKIE is provided', async ({

@@ -164,6 +164,9 @@ export function LiveDeploymentMonitor({
 
   const fullLiveUrl = useMemo(() => {
     if (!deployment) return '';
+    if (deployment.liveUrl.startsWith('http://') || deployment.liveUrl.startsWith('https://')) {
+      return deployment.liveUrl;
+    }
     if (typeof window !== 'undefined') {
       return `${window.location.origin}${deployment.liveUrl}`;
     }
@@ -438,6 +441,13 @@ export function LiveDeploymentMonitor({
                     Share
                   </Button>
                 </div>
+
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  Security note: Static sites served from a shared user-sites origin (
+                  <code>/s/&lt;slug&gt;</code>) are isolated from the CloudNest dashboard origin,
+                  but sites sharing one origin are not isolated from each other unless each uses a
+                  custom domain or wildcard subdomain.
+                </p>
               </div>
 
               <div className="flex flex-col items-center justify-center md:col-span-4">

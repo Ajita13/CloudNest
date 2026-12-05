@@ -1,5 +1,6 @@
 import 'server-only';
 import { getAdminDb } from '@/lib/firebase/admin';
+import { buildPublicSiteUrl } from '@/lib/security/origin-isolation';
 import type { AnalyticsDoc, DeploymentDoc, ProjectDoc, UserDoc } from '@/lib/schemas/firestore';
 
 export interface UsagePoint {
@@ -111,7 +112,7 @@ export async function getDashboardOverview(user: UserDoc): Promise<DashboardOver
         activeDeploymentId: raw.activeDeploymentId ?? null,
         latestDeploymentId: raw.latestDeploymentId ?? null,
         status: raw.status ?? 'draft',
-        liveUrl: raw.liveUrl ?? `/s/${raw.slug ?? doc.id}`,
+        liveUrl: buildPublicSiteUrl(raw.slug ?? doc.id),
         thumbnailUrl: raw.thumbnailUrl ?? null,
         totalBytes: raw.totalBytes ?? 0,
         createdAt: toIsoString(raw.createdAt, nowIso),

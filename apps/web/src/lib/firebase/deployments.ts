@@ -9,6 +9,7 @@ import { getAdminDb, getAdminStorage } from '@/lib/firebase/admin';
 import { recordActivity, recordNotification } from '@/lib/firebase/activity';
 import { uploadProjectFiles } from '@/lib/firebase/files';
 import { ProjectRepositoryError } from '@/lib/firebase/projects';
+import { buildPublicSiteUrl } from '@/lib/security/origin-isolation';
 import {
   deploymentDocSchema,
   type DeploymentDoc,
@@ -265,7 +266,7 @@ export async function deployProject(
       ...currentDoc,
       projectName: project.name,
       projectSlug: project.slug,
-      liveUrl: `/s/${project.slug}`,
+      liveUrl: buildPublicSiteUrl(project.slug),
     };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Deployment failed unexpectedly.';
@@ -307,7 +308,7 @@ export async function deployProject(
       ...currentDoc,
       projectName: project.name,
       projectSlug: project.slug,
-      liveUrl: `/s/${project.slug}`,
+      liveUrl: buildPublicSiteUrl(project.slug),
     };
   }
 }
@@ -338,7 +339,7 @@ export async function listUserDeployments(
         ...dep,
         projectName: proj?.name ?? 'CloudNest Site',
         projectSlug: proj?.slug ?? dep.projectId,
-        liveUrl: proj?.liveUrl ?? `/s/${proj?.slug ?? dep.projectId}`,
+        liveUrl: buildPublicSiteUrl(proj?.slug ?? dep.projectId),
       };
     })
     .filter((item): item is EnrichedDeployment => item !== null)
@@ -366,7 +367,7 @@ export async function getDeploymentForOwner(
     ...dep,
     projectName: proj?.name ?? 'CloudNest Site',
     projectSlug: proj?.slug ?? dep.projectId,
-    liveUrl: proj?.liveUrl ?? `/s/${proj?.slug ?? dep.projectId}`,
+    liveUrl: buildPublicSiteUrl(proj?.slug ?? dep.projectId),
   };
 }
 
@@ -436,7 +437,7 @@ export async function rollbackToDeployment(
     logs: updatedLogs,
     projectName: project.name,
     projectSlug: project.slug,
-    liveUrl: project.liveUrl,
+    liveUrl: buildPublicSiteUrl(project.slug),
   };
 }
 

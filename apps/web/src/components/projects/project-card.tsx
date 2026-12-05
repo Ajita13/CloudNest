@@ -60,12 +60,19 @@ export function ProjectCard({
 }: ProjectCardProps) {
   const toast = useToast();
 
+  const resolvedUrl =
+    project.liveUrl.startsWith('http://') || project.liveUrl.startsWith('https://')
+      ? project.liveUrl
+      : typeof window !== 'undefined'
+        ? `${window.location.origin}${project.liveUrl}`
+        : project.liveUrl;
+
   const copyUrl = async () => {
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}${project.liveUrl}`);
-      toast.success(`Copied ${project.liveUrl}`);
+      await navigator.clipboard.writeText(resolvedUrl);
+      toast.success(`Copied ${resolvedUrl}`);
     } catch {
-      toast.info(project.liveUrl);
+      toast.info(resolvedUrl);
     }
   };
 

@@ -57,9 +57,12 @@ export async function GET(
   }
 
   const isHtmlAsset = asset.contentType.toLowerCase().startsWith('text/html');
+  const appOrigin = process.env.NEXT_PUBLIC_SITES_ORIGIN
+    ? process.env.NEXT_PUBLIC_APP_URL
+    : undefined;
   const bodyBytes = isHtmlAsset
     ? Buffer.from(
-        injectTrackingScript(asset.buffer.toString('utf-8'), context.params.slug),
+        injectTrackingScript(asset.buffer.toString('utf-8'), context.params.slug, appOrigin),
         'utf-8',
       )
     : asset.buffer;

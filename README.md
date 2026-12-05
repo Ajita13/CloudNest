@@ -1,147 +1,302 @@
-# CloudNest — Personal Cloud Website Builder & Edge Deployment Platform
+# CloudNest — Full-Stack Static Hosting & Deployment Platform
 
-CloudNest is a full-stack website builder, cloud file workspace, and instant deployment platform powered by **Next.js 14 (App Router)**, **Firebase (Auth, Firestore, Storage)**, **Monaco Editor**, **Recharts**, and **Tailwind CSS**.
+**CloudNest** is a multi-tenant static web hosting and deployment platform built with **Next.js 14 (App Router)**, **Firebase Authentication / Cloud Firestore / Firebase Storage**, **Zustand + Monaco Editor**, and a server-side **Google Gemini Deployment Assistant**.
 
-Create sites visually with a drag-and-drop builder, pick from 12+ starter templates, import repositories directly from GitHub with auto-deploy webhooks, upload static ZIP bundles, connect custom domains with DNS verification, and monitor cookie-free analytics.
+Users can create projects from scratch, upload static assets or validated `.zip` bundles (with pre-decompression zip-bomb protection and direct-to-Storage staging for archives up to 50 MB), author sites in a visual block builder + Monaco code workspace, deploy one-click curated templates, import static repositories from GitHub with push webhooks, verify custom domains against real DNS records, monitor visit analytics, and diagnose failed deployments using Gemini AI with automatic secret redaction.
+
+---
+
+## Table of Contents
+
+- [Aim, Problem & Solution](#aim-problem--solution)
+- [Core Features](#core-features)
+- [System Architecture](#system-architecture)
+- [End-to-End Deployment Workflow](#end-to-end-deployment-workflow)
+- [Tech Stack](#tech-stack)
+- [API Reference](#api-reference)
+- [Local Setup & Verification](#local-setup--verification)
+- [Production Deployment Guide (Vercel + Firebase)](#production-deployment-guide-vercel--firebase)
+- [Security Architecture & Known Limitations](#security-architecture--known-limitations)
+- [Future Work](#future-work)
+- [Demo Script](#demo-script)
+- [Mentor Q&A Pack](#mentor-qa-pack)
+- [Resume Bullets](#resume-bullets)
+
+---
+
+## Aim, Problem & Solution
+
+- **Aim:** Build an end-to-end, security-hardened static site hosting platform demonstrating real authentication, server-enforced storage quotas, isolated site delivery, DNS verification, deployment versioning/rollback, and practical backend AI diagnostics.
+- **Problem:** Student and developer hosting prototypes often rely on client-side state, insecure Firestore/Storage rules, mock upgrades, unvalidated ZIP uploads vulnerable to path traversal or zip bombs, and shared origins that expose SaaS cookies to user-uploaded scripts.
+- **Solution:** CloudNest routes all project, file, deployment, domain, and AI mutations through authenticated Next.js Route Handlers backed by `httpOnly` Firebase session cookies, server-verified Firestore/Storage rules, AES-256-GCM secret encryption, pre-decompression ZIP/asset guardrails, origin separation between the dashboard (`NEXT_PUBLIC_APP_URL`) and user sites (`NEXT_PUBLIC_SITES_ORIGIN`), and strict plan enforcement (`Free`: 5 projects, 500 MB storage, 1 custom domain).
 
 ---
 
 ## Core Features
 
-- **Authentication & Sessions**: Google Sign-In popup + email/password fallback via Firebase Auth, synced into `httpOnly` session cookies verified on every `/dashboard/*` request in Edge Middleware (`jose`) and Node APIs (`firebase-admin`).
-- **Projects & Creation Wizard**: 3-step creation flow (Templates, Blank, ZIP Upload, GitHub Import), unique slug reservation in Firestore (`slugs/{slug}`), grid/list views, search, status filtering, duplicate, and type-to-confirm deletion.
-- **File Manager & Monaco Code Editor**: Drag-and-drop multi-file & folder uploads, automatic server-side ZIP extraction with security filtering, interactive file tree, tabbed Monaco editor (`Ctrl/Cmd+S` save), sandboxed split live preview, and plan storage quota enforcement (**Free 500 MB**, **Pro 10 GB**, **Team 50 GB**).
-- **Visual Website Builder**: Webflow/Framer-style workspace with 12 responsive section blocks (`Navbar`, `Hero`, `Features`, `Pricing`, `Gallery`, `Testimonials`, `Contact Form`, `Footer`, `Text`, `Image`, `Button`, `Section`), desktop/tablet/mobile viewport switcher, inline editing, undo/redo, multi-page SEO metadata, and clean HTML/CSS compiler export.
-- **Templates Gallery**: 12+ responsive templates (Portfolio, Landing Page, Blog, Restaurant, Agency, E-commerce, Resume, Startup, Photography, Docs, etc.) with device preview modal and one-click cloning.
-- **Deployment Engine**: Immutable versioned snapshots (`sites/{slug}/v{n}/`), HTML/CSS/JS optimization, live Firestore build terminal logs, confetti + QR share launch modal, one-click rollbacks, AES-256-GCM encrypted project environment variables, and custom 404 edge handling at `/s/<slug>` and `<slug>.localhost`.
-- **GitHub Integration & Webhooks**: GitHub OAuth connection, repository & branch selector, root build folder archive extraction, and HMAC-SHA256 verified auto-deploy on push (`/api/webhooks/github`).
-- **Custom Domains**: Per-project custom domain binding with copyable `TXT`/`CNAME`/`A` DNS setup guides, live `node:dns` verification, SSL status badges, primary domain selection, and Edge hostname resolution.
-- **Privacy-First Analytics**: Auto-injected cookie-free `sendBeacon` tracker (`/api/track`) with daily salted SHA-256 visitor hashing, Recharts area/bar/pie dashboards, `24h` / `7d` / `30d` filters, countries/browsers/devices/referrers, and live 5-minute visitor counts.
-- **Settings, Billing & Onboarding**: Tabbed `/dashboard/settings` (`Profile`, `Appearance` with custom accent colors, `Security` + session revocation + audit `Activity Log` + `DELETE` confirmation, `API Keys`, `Notifications` preferences + live header `Notification Center`, and `Billing` with Free/Pro/Team usage meters & Razorpay/Stripe test-mode checkout), plus a 3-step Onboarding Tour.
+1. **Authentication & Account Security**
+   - Email/Password registration (`/register`), sign-in (`/login`), `/login?mode=signup`, and Forgot Password reset emails.
+   - Google OAuth sign-in and GitHub OAuth sign-in via Firebase Authentication popup flows (`httpOnly` `cloudnest_session` cookie minted by `/api/auth/session`).
+   - Edge JWT session verification (`jose` + Firebase Google X.509 certificates) protecting `/dashboard/*`.
+   - Password change with current-password re-authentication and full account cascade deletion (`sites/{slug}/`, `users/{uid}/projects/`, `env`, domains, and Firestore profile).
+2. **Project & File Workspace (`/dashboard/projects`, `/dashboard/files`)**
+   - Create, rename, search, duplicate (with quota + file copy + `builderState`), and delete projects with full Storage/Firestore cleanup.
+   - Cross-project Global File Manager (`/dashboard/files`) supporting upload, search, filter, preview, download, and deletion.
+   - Direct multipart uploads (`<= 4 MB` safe Vercel payload ceiling) plus direct-to-Firebase-Storage staging (`users/{ownerId}/staging/{projectId}/...`) for larger files (up to `25 MB` individual assets, `50 MB` `.zip` archives) followed by server-side validation.
+   - Pre-decompression `.zip` guardrails: blocks path traversal (`..`, Windows drive letters, null bytes), dangerous executables (`.exe`, `.sh`, `.bat`, `.cmd`, `.ps1`, `.dll`, `.php`, `.phtml`, `.cgi`), compression ratios above `100:1`, oversized uncompressed totals (`> 100 MB`), and archives missing a root `index.html`.
+3. **Deployments, Versioning & Rollback (`/dashboard/deployments`)**
+   - Immutable versioned snapshots under `sites/{slug}/v{n}/` in Firebase Storage with real `queued -> building -> uploading -> live` / `failed` logs, QR code sharing, and one-click version rollback (`/api/deployments/[id]/rollback`).
+   - Enforces `index.html` presence before going live and maintains accurate `live` + `ready` deployment counts.
+4. **Templates, Visual Builder & GitHub Import**
+   - Live template gallery with safe sandboxed iframe previews, `Clone as Draft`, and `One-Click Deploy` (`/api/templates/[id]/clone`).
+   - Visual block builder + Monaco editor synced to project workspace files (`/api/projects/[id]/builder`).
+   - GitHub OAuth repository import (`public_repo` read) with zip-bomb/extension/index.html checks and HMAC-SHA256 `push` webhook auto-deploys (`/api/webhooks/github`). Note: CloudNest hosts pre-built static HTML/CSS/JS output directories and does **not** run arbitrary shell builds (`npm run build`) on the server.
+5. **Custom Domains & Privacy-Friendly Analytics**
+   - Custom domain verification using Node `dns.promises` (`resolveCname` / `resolveTxt` / `resolve4`) against configurable `CUSTOM_DOMAIN_CNAME_TARGET` (default `cname.vercel-dns.com`) and `CUSTOM_DOMAIN_A_RECORD` (`76.76.21.21`), plus a real `3s` HTTPS probe (`https://<hostname>`) before marking `sslStatus: "active"` (otherwise `"pending"`).
+   - Edge middleware custom hostname and wildcard `<slug>.<rootDomain>` rewriting to `/s/<slug>`.
+   - Real visit analytics (`/api/track` + injected tracker beacon with daily rotating SHA-256 visitor hash) visualized with Recharts.
+6. **Backend AI Deployment Assistant (Google Gemini)**
+   - On failed deployments, `POST /api/deployments/[id]/assist` verifies session + project ownership, redacts secrets/tokens/keys/local paths via `sanitizeLogTextForAi`, enforces per-user (`10/hr`) and IP (`15/hr`) rate limits, and calls Google Gemini (`gemini-2.5-flash-lite` by default via `GEMINI_MODEL`). Returns `503` cleanly if `GEMINI_API_KEY` is unconfigured.
 
 ---
 
-## Screenshots & Key Routes
-
-| Surface                | Route                                  | Highlights                                                                                                            |
-| ---------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| **Landing & Showcase** | `/`                                    | Midnight Navy & glassmorphic hero, bento features, interactive preview, pricing & FAQ                                 |
-| **Authentication**     | `/login`                               | Split layout with Google popup sign-in & email/password secondary auth                                                |
-| **Dashboard Overview** | `/dashboard`                           | KPI cards, storage ring, Recharts usage graph, quick actions, `Cmd+K` palette, 3-step Onboarding Tour                 |
-| **Visual Builder**     | `/dashboard/projects/[id]?tab=builder` | Drag-and-drop 12-block canvas, inspector, multi-page manager, HTML/CSS export                                         |
-| **Files & IDE**        | `/dashboard/projects/[id]?tab=files`   | Tree explorer, ZIP extractor, Monaco editor (`Ctrl+S`), CSP-isolated preview iframe                                   |
-| **Live Deployment**    | `/dashboard/deployments/[id]`          | Animated build stages, real-time Firestore logs, rollback controls, QR share modal                                    |
-| **Analytics**          | `/dashboard/analytics`                 | Gradient Recharts Area/Bar/Pie views, live visitor pulse, top paths & referrers                                       |
-| **Settings & Billing** | `/dashboard/settings`                  | Profile, Theme/Accent swatches, Security & Activity Log, API Keys, Notification Center, Razorpay/Stripe test checkout |
-
----
-
-## Architecture Diagram
+## System Architecture
 
 ```mermaid
 flowchart LR
-  User["Creator Browser"] -->|"HTTPS / Cookies"| Edge["Next.js Edge Middleware\n(Auth JWT + CSRF + Rate Limit + Host Rewrite)"]
-  Edge -->|"/dashboard/*"| App["Next.js App Router UI\n(Builder, Monaco, Recharts, Settings)"]
-  Edge -->|"/s/slug & Custom Domains"| Serve["Site Serving Route\n(CSP Isolation + Cookie-Free Beacon)"]
-  Edge -->|"/api/*"| API["Node.js Route Handlers\n(Zod Validation + firebase-admin)"]
-  API --> Firestore[("Cloud Firestore\nusers, projects, deployments,\ndomains, analytics, api_keys,\nnotifications, activity_logs")]
-  API --> Storage[("Firebase Storage\nusers/{uid}/projects/*\nsites/{slug}/v{n}/*")]
-  GitHub["GitHub OAuth & Push Webhooks"] -->|"HMAC-SHA256"| API
-  Visitors["End-User Visitors"] -->|"GET /s/slug"| Serve
-  Visitors -->|"POST /api/track (no cookies)"| API
+  User["User Browser"] -->|"Dashboard / APIs"| AppOrigin["App Origin (NEXT_PUBLIC_APP_URL)"]
+  Visitor["Site Visitor"] -->|"/s/slug, Custom Domain, or Subdomain"| SitesOrigin["Sites Origin (NEXT_PUBLIC_SITES_ORIGIN)"]
+
+  AppOrigin -->|"Edge Auth & CSRF Check"| Mw["Next.js Middleware"]
+  SitesOrigin -->|"Blocks /dashboard, /login, /api/* except /api/track & /api/health"| Mw
+
+  Mw -->|"Authenticated Mutations"| API["Next.js Route Handlers"]
+  Mw -->|"Static Asset Delivery"| SiteRoute["/s/[slug]/[[...path]] Route"]
+
+  API -->|"Session Verify & Storage Sign"| FBAdmin["Firebase Admin SDK"]
+  API -->|"Encrypted Secrets (AES-256-GCM)"| Firestore["Cloud Firestore"]
+  API -->|"Validated Files & Snapshots"| Storage["Firebase Storage"]
+  SiteRoute -->|"Serve HTML/Assets + Security Headers"| Storage
+
+  User -->|"Files > 4 MB"| Storage
+  API -->|"DNS / TLS Check"| DNS["dns.promises + HTTPS Probe"]
+  API -->|"Failed Log Diagnosis"| Gemini["Google Gemini REST API"]
+  Visitor -->|"Pageview Beacon (/api/track)"| API
 ```
 
 ---
 
-## Security & Performance Hardening
+## End-to-End Deployment Workflow
 
-- **Firestore & Storage Rules** ([`apps/web/firestore.rules`](apps/web/firestore.rules), [`apps/web/storage.rules`](apps/web/storage.rules)): Enforces strict owner scoping, prevents client spoofing of `plan`, `storageUsed`, `limits`, or `ownerId`, locks server-only collections (`api_keys`, `github_connections`, `projectEnvVars`), and blocks executable extensions (`.exe`, `.sh`, `.bat`, `.ps1`, `.php`, etc.) with per-object size caps.
-- **API Rate Limiting** ([`rate-limit.ts`](apps/web/src/lib/security/rate-limit.ts)): Per-IP sliding-window quotas with `X-RateLimit-*` and `429 Retry-After` headers in Edge Middleware.
-- **CSRF & Site Preview Isolation** ([`csrf.ts`](apps/web/src/lib/security/csrf.ts), [`headers.ts`](apps/web/src/lib/security/headers.ts)): Enforces same-origin `Origin`/`Sec-Fetch-Site` validation on state-changing routes, blocks API requests originating from `/s/*` or `/files/preview/*` referers, and serves HTML previews with restrictive `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Permissions-Policy`, and `Referrer-Policy: no-referrer`.
-- **Secrets Management**: Environment variables are parsed and validated through Zod in [`env.ts`](apps/web/src/lib/env.ts). Project environment variables are encrypted at rest with **AES-256-GCM** using `ENV_ENCRYPTION_KEY`.
-- **Custom Error Pages & Optimization**: Includes custom [`not-found.tsx`](apps/web/src/app/not-found.tsx) (`404`), [`error.tsx`](apps/web/src/app/error.tsx) & [`global-error.tsx`](apps/web/src/app/global-error.tsx) (`500`), dynamic imports for Monaco Editor, Gzip/Brotli compression, AVIF/WebP image optimization, and immutable asset cache headers.
-
----
-
-## Local Setup
-
-### Prerequisites
-
-- **Node.js** `>= 20`
-- **pnpm** `>= 9`
-- A **Firebase project** with Authentication (Google + Email/Password enabled), Firestore Database, and Cloud Storage.
-
-### Installation & Running
-
-1. **Install dependencies:**
-   ```bash
-   pnpm install
-   ```
-2. **Configure environment variables** in `apps/web/.env.local` (see table below).
-3. **(Optional) Seed built-in website templates into Firestore/Storage:**
-   ```bash
-   pnpm --filter @cloudnest/web seed:templates
-   ```
-4. **Start the development server:**
-   ```bash
-   pnpm --filter @cloudnest/web dev
-   ```
-   Open [http://localhost:3000](http://localhost:3000).
+```mermaid
+flowchart TD
+  Start["1. Auth: /login or /register (Email, Google, GitHub)"] --> Session["POST /api/auth/session -> httpOnly cloudnest_session cookie"]
+  Session --> Source{"2. Choose Site Source"}
+  Source -->|"Template"| Clone["One-Click Clone (/api/templates/[id]/clone)"]
+  Source -->|"ZIP / Files <= 3.75 MB"| Direct["Multipart Upload -> Server Extract & Validate"]
+  Source -->|"ZIP / Files > 3.75 MB (up to 50 MB)"| Staged["Direct Upload to Storage staging/ -> POST upload ingest"]
+  Source -->|"GitHub Repo"| GH["OAuth Archive Download + Safe Extract"]
+  Clone --> Workspace["3. Workspace Ready in Storage + Firestore"]
+  Direct --> Workspace
+  Staged --> Workspace
+  GH --> Workspace
+  Workspace --> Deploy["4. POST /api/deploy (Requires root index.html)"]
+  Deploy -->|"Success"| Live["Snapshot at sites/slug/vN -> Live URL + QR Code"]
+  Deploy -->|"Failed"| Assist["5. AI Deployment Assistant -> Redacted Logs -> Gemini Fix Tips"]
+```
 
 ---
 
-## Environment Variables (`apps/web/.env.local`)
+## Tech Stack
 
-| Variable                              | Required | Description                                                                       |
-| ------------------------------------- | -------- | --------------------------------------------------------------------------------- |
-| `NEXT_PUBLIC_APP_URL`                 | Yes      | Base URL of the web app (e.g. `http://localhost:3000`)                            |
-| `NEXT_PUBLIC_ROOT_DOMAIN`             | Yes      | Root wildcard hosting domain (e.g. `cloudnest.app`)                               |
-| `NEXT_PUBLIC_FIREBASE_API_KEY`        | Yes      | Firebase Web SDK API key                                                          |
-| `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN`    | Yes      | Firebase Auth domain                                                              |
-| `NEXT_PUBLIC_FIREBASE_PROJECT_ID`     | Yes      | Firebase Project ID (also used in Edge JWT verification)                          |
-| `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET` | Yes      | Firebase Storage bucket name                                                      |
-| `NEXT_PUBLIC_FIREBASE_APP_ID`         | Yes      | Firebase Web App ID                                                               |
-| `FIREBASE_ADMIN_PROJECT_ID`           | Yes      | Service account project ID                                                        |
-| `FIREBASE_ADMIN_CLIENT_EMAIL`         | Yes      | Service account client email                                                      |
-| `FIREBASE_ADMIN_PRIVATE_KEY`          | Yes      | Service account PEM private key (`\n` escaped)                                    |
-| `FIREBASE_STORAGE_BUCKET`             | Yes      | Server Storage bucket name                                                        |
-| `SESSION_COOKIE_NAME`                 | No       | Session cookie name (default: `cloudnest_session`)                                |
-| `SESSION_COOKIE_MAX_AGE_DAYS`         | No       | Session duration 1–14 days (default: `5`)                                         |
-| `ENV_ENCRYPTION_KEY`                  | Prod     | 64-char hex key (32 bytes) for AES-256-GCM env var encryption                     |
-| `GITHUB_CLIENT_ID`                    | Optional | GitHub OAuth App Client ID for repo import                                        |
-| `GITHUB_CLIENT_SECRET`                | Optional | GitHub OAuth App Client Secret                                                    |
-| `GITHUB_WEBHOOK_SECRET`               | Optional | Secret for verifying GitHub push webhook HMAC signatures                          |
-| `STRIPE_SECRET_KEY`                   | Optional | Stripe test secret (`sk_test_...`) for hosted Checkout                            |
-| `RAZORPAY_KEY_ID`                     | Optional | Razorpay test Key ID (`rzp_test_...`); falls back to built-in test modal if unset |
-| `RAZORPAY_KEY_SECRET`                 | Optional | Razorpay test Key Secret for order signature verification                         |
+| Layer                  | Technologies                                                                                                                     |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| **Framework & UI**     | Next.js `14.2.x` (App Router), React `18.3`, TypeScript, Tailwind CSS `3.4`, Radix UI, Framer Motion, Lucide Icons, Sonner       |
+| **Editors & Charts**   | Monaco Editor (`@monaco-editor/react`), Recharts `2.15`, Zustand `5.0`, QRCode, Canvas Confetti                                  |
+| **Backend & Database** | Next.js Route Handlers & Edge Middleware, `firebase` `11.1`, `firebase-admin` `13.0`, `jose` `5.9` (Edge JWT verify), Zod `3.24` |
+| **Files & Security**   | `jszip` `3.10`, Node `crypto` (AES-256-GCM env/token encryption, SHA-256 visitor hashing, HMAC webhook verify), `dns.promises`   |
+| **AI Integration**     | Google Gemini REST API (`gemini-2.5-flash-lite`, configurable via `GEMINI_MODEL`, server-only `GEMINI_API_KEY`)                  |
+| **Testing & Tooling**  | Vitest `2.1`, Playwright `1.65`, ESLint, Prettier, Husky + lint-staged + commitlint                                              |
 
 ---
 
-## Testing & Quality Checks
+## API Reference
+
+All mutation endpoints enforce CSRF origin verification (`verifyCsrfOrigin`), rate limiting, Zod validation, and `httpOnly` session authentication (except webhooks verifying `X-Hub-Signature-256` and `/api/track` / `/api/domains/resolve`).
+
+| Group                   | Endpoints                                                                                                                                                                                    | Purpose                                                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| **Auth & Account**      | `POST /api/auth/session`, `DELETE /api/auth/session`, `GET /api/auth/me`, `POST /api/account`                                                                                                | Mint/clear session cookie, read session user + quotas, cascade delete account                                      |
+| **Projects**            | `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/[id]`, `POST /api/projects/[id]/duplicate`, `GET /api/projects/check-slug`                                                         | CRUD projects, duplicate with quota checks, slug availability                                                      |
+| **Files & Staging**     | `GET /api/files`, `GET /api/projects/[id]/files`, `POST /api/projects/[id]/files/upload`, `GET/DELETE /api/projects/[id]/files/[fileId]`, `GET /api/projects/[id]/files/preview/[[...path]]` | Cross-project file listing, multipart + Storage-staged `.zip`/asset ingestion, safe previews                       |
+| **Builder & Env**       | `GET/PATCH /api/projects/[id]/builder`, `POST /api/projects/[id]/builder/export`, `GET/POST /api/projects/[id]/env`, `DELETE /api/projects/[id]/env/[varId]`                                 | Visual builder persistence/compile, AES-256-GCM encrypted env vars                                                 |
+| **Deployments & AI**    | `GET /api/deployments`, `POST /api/deploy`, `GET/DELETE /api/deployments/[id]`, `POST /api/deployments/[id]/rollback`, `POST /api/deployments/[id]/assist`                                   | Snapshot deployment, version rollback, backend Gemini failure diagnosis                                            |
+| **Templates**           | `GET /api/templates`, `POST /api/templates/[id]/clone`, `GET /api/templates/[id]/preview/[[...path]]`                                                                                        | Built-in template listing, one-click deploy/clone, live preview                                                    |
+| **GitHub**              | `GET /api/github/connect`, `GET /api/github/callback`, `GET /api/github/status`, `GET /api/github/repos`, `GET /api/github/branches`, `POST /api/github/import`, `POST /api/webhooks/github` | OAuth repo access, static archive import, signed `push` webhook auto-deploy                                        |
+| **Domains & Analytics** | `GET/POST /api/domains`, `DELETE /api/domains/[domainId]`, `POST /api/domains/verify`, `GET /api/domains/resolve`, `GET /api/analytics`, `POST /api/track`                                   | DNS/TLS verification, Edge custom-host resolution, anonymized visit analytics                                      |
+| **Settings & Health**   | `PATCH /api/settings/profile`, `GET/POST /api/settings/api-keys`, `DELETE /api/settings/api-keys/[keyId]`, `GET /api/billing/usage`, `POST /api/billing/checkout`, `GET /api/health`         | User settings, API keys, usage/plan limits (`checkout` returns `501` unless real gateway keys exist), health check |
+
+---
+
+## Local Setup & Verification
+
+### 1. Prerequisites
+
+- **Node.js 20+** and **pnpm 9+**
+- A **Firebase project** with Authentication (Email/Password, Google, GitHub enabled), Cloud Firestore, Firebase Storage, and a downloaded Service Account JSON key.
+
+### 2. Install & Configure Environment
 
 ```bash
-# Lint, typecheck, and Vitest unit tests
+pnpm install
+cp apps/web/.env.example apps/web/.env.local
+```
+
+Fill in `apps/web/.env.local` (never commit `.env.local`):
+
+| Variable                      | Required   | Description                                                                                                                      |
+| ----------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `NEXT_PUBLIC_APP_URL`         | Yes        | Dashboard origin (`http://localhost:3000` locally)                                                                               |
+| `NEXT_PUBLIC_ROOT_DOMAIN`     | Yes        | Root domain for wildcard subdomains (`cloudnest.app`)                                                                            |
+| `NEXT_PUBLIC_SITES_ORIGIN`    | Prod / Opt | Dedicated origin solely for `/s/<slug>` user sites (e.g. `https://sites.yourdomain.com`)                                         |
+| `CUSTOM_DOMAIN_CNAME_TARGET`  | Optional   | Expected CNAME target shown & verified for custom domains (default `cname.vercel-dns.com`)                                       |
+| `CUSTOM_DOMAIN_A_RECORD`      | Optional   | Expected apex A-record IP (default `76.76.21.21`)                                                                                |
+| `NEXT_PUBLIC_FIREBASE_*`      | Yes        | Firebase Web SDK keys (`API_KEY`, `AUTH_DOMAIN`, `PROJECT_ID`, `STORAGE_BUCKET`, `MESSAGING_SENDER_ID`, `APP_ID`)                |
+| `FIREBASE_ADMIN_*`            | Yes        | Service account credentials (`PROJECT_ID`, `CLIENT_EMAIL`, `PRIVATE_KEY` or `SERVICE_ACCOUNT_BASE64`, `FIREBASE_STORAGE_BUCKET`) |
+| `ENV_ENCRYPTION_KEY`          | Yes (Prod) | Secret (`>= 16` chars, 64-char hex recommended) for AES-256-GCM env/OAuth encryption                                             |
+| `GEMINI_API_KEY`              | Optional   | Google AI Studio free-tier API key for AI Deployment Assistant                                                                   |
+| `GEMINI_MODEL`                | Optional   | Gemini model ID (default: `gemini-2.5-flash-lite`)                                                                               |
+| `GITHUB_CLIENT_ID` / `SECRET` | Optional   | GitHub OAuth App credentials for GitHub repository import                                                                        |
+| `GITHUB_WEBHOOK_SECRET`       | Optional   | HMAC secret for `/api/webhooks/github` push triggers                                                                             |
+
+### 3. Run Locally & Verify
+
+```bash
+# Development server (http://localhost:3000)
+pnpm --filter @cloudnest/web dev
+
+# Seed curated templates to Firestore/Storage (run once)
+pnpm --filter @cloudnest/web seed:templates
+
+# Quality checks (run cleanly before committing)
 pnpm --filter @cloudnest/web lint
 pnpm --filter @cloudnest/web typecheck
 pnpm --filter @cloudnest/web test
-
-# Production build
 pnpm --filter @cloudnest/web build
-
-# Playwright E2E suite (install browser once with: pnpm --filter @cloudnest/web exec playwright install chromium)
 pnpm --filter @cloudnest/web test:e2e
 ```
 
 ---
 
-## Production Deployment Guide
+## Production Deployment Guide (Vercel + Firebase)
 
-1. **Deploy Firebase Security Rules & Indexes:**
+CloudNest is designed for **Option A**: **two Vercel domains pointing to the same Next.js project** (one for the CloudNest SaaS Dashboard & APIs, one exclusively for serving uploaded user sites) backed by Firebase.
+
+### Step 1: Deploy Firebase Rules & Auth Providers
+
+1. Install Firebase CLI if needed (`npm i -g firebase-tools`) and sign in:
    ```bash
+   firebase login
+   firebase use <your-firebase-project-id>
+   cd apps/web
    firebase deploy --only firestore:rules,firestore:indexes,storage
    ```
-2. **Deploy Next.js Web App** (Vercel, Cloud Run, or Node server):
-   - Set all required `NEXT_PUBLIC_*` and server secrets (`FIREBASE_ADMIN_*`, `ENV_ENCRYPTION_KEY`, OAuth & Billing test/live keys).
-   - Point a wildcard DNS record (`*.yourdomain.com`) and root CNAME target (`cname.yourdomain.com`) to your hosting deployment so `<slug>.yourdomain.com` and verified custom domains route cleanly through `middleware.ts`.
-3. **Configure GitHub Webhook** (optional):
-   - Point repository webhooks to `https://yourdomain.com/api/webhooks/github` (`application/json`, `push` events) using `GITHUB_WEBHOOK_SECRET`.
+2. In **Firebase Console -> Authentication -> Sign-in method**:
+   - Ensure **Email/Password** and **Google** are enabled.
+   - Under **Settings -> Authorized domains**, add both your app domain (e.g., `cloudnest.vercel.app`) and sites domain (if using Auth anywhere on custom domains — note `/login` is blocked on user-site domains).
+   - Enable **GitHub** provider:
+     1. Go to **GitHub -> Settings -> Developer settings -> OAuth Apps -> New OAuth App**.
+     2. Set **Homepage URL** to `https://<your-app-domain>`.
+     3. Set **Authorization callback URL** to the Firebase callback shown in Firebase Console (`https://<your-project>.firebaseapp.com/__/auth/handler`).
+     4. Copy Client ID + Client Secret into **Firebase Authentication -> GitHub**.
+     5. If you also want **GitHub Repo Import**, add a second callback or separate OAuth App pointing to `https://<your-app-domain>/api/github/callback` and save its `GITHUB_CLIENT_ID` & `GITHUB_CLIENT_SECRET` in Vercel environment variables.
+
+### Step 2: Create a Free Gemini API Key
+
+1. Open **Google AI Studio** (`https://aistudio.google.com/apikey`).
+2. Click **Create API Key** for a free-tier Google Cloud project.
+3. Add `GEMINI_API_KEY=<your-key>` and `GEMINI_MODEL=gemini-2.5-flash-lite` to **Vercel Environment Variables** (never prefix with `NEXT_PUBLIC_`).
+
+### Step 3: Deploy to Vercel with Separated Origins
+
+1. Import the repository into **Vercel** with Root Directory set to `apps/web` (or run `npx vercel` inside `apps/web`).
+2. Configure **two domains** on that Vercel project:
+   - **Dashboard Origin:** e.g. `https://app.yourdomain.com` (or `https://<project>.vercel.app`)
+   - **Sites Origin:** e.g. `https://sites.yourdomain.com` (or a second domain/subdomain assigned in Vercel Domains)
+3. Set Vercel Environment Variables:
+   - `NEXT_PUBLIC_APP_URL=https://app.yourdomain.com`
+   - `NEXT_PUBLIC_SITES_ORIGIN=https://sites.yourdomain.com`
+   - `NEXT_PUBLIC_ROOT_DOMAIN=yourdomain.com`
+   - `CUSTOM_DOMAIN_CNAME_TARGET=cname.vercel-dns.com`
+   - `CUSTOM_DOMAIN_A_RECORD=76.76.21.21`
+   - `ENV_ENCRYPTION_KEY=<output of: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))">`
+   - All `NEXT_PUBLIC_FIREBASE_*`, `FIREBASE_ADMIN_*`, `GEMINI_API_KEY`, and optional `GITHUB_*` variables.
+4. Set CORS on your **Firebase Storage bucket** (`gsutil cors set` or Google Cloud Console) so browser direct-to-Storage staging uploads succeed from `NEXT_PUBLIC_APP_URL`:
+   ```json
+   [
+     {
+       "origin": ["https://app.yourdomain.com", "http://localhost:3000"],
+       "method": ["GET", "POST", "PUT", "HEAD"],
+       "maxAgeSeconds": 3600,
+       "responseHeader": ["Content-Type", "x-goog-resumable"]
+     }
+   ]
+   ```
+
+---
+
+## Security Architecture & Known Limitations
+
+- **Dashboard vs. Site Origin Isolation:** `src/middleware.ts` and `src/lib/security/origin-isolation.ts` block `/dashboard/*`, `/login`, `/register`, `/design-system`, and all private `/api/*` routes (returning `404`/`403`) whenever accessed via `NEXT_PUBLIC_SITES_ORIGIN`, `<slug>.<rootDomain>`, or custom domains. Analytics beacons cross cleanly to `${NEXT_PUBLIC_APP_URL}/api/track`.
+- **Shared Sites-Origin Limitation (Explicit Disclosure):**
+  > **Important Security Limitation:** User sites served under the same path-based sites origin (`https://sites.yourdomain.com/s/site-a` and `https://sites.yourdomain.com/s/site-b`) are isolated from the CloudNest dashboard origin (`app.yourdomain.com`), **but sites sharing one origin are NOT isolated from each other**. They share browser origin storage (`localStorage`, `IndexedDB`, service workers). Full tenant-to-tenant origin isolation requires attaching either a unique custom domain or a wildcard subdomain (`<slug>.yourdomain.com`) per project.
+- **Static Builds Only:** GitHub import extracts static HTML/CSS/JS bundles (`root` / configured output folder) without running arbitrary shell commands (`npm build`) on Vercel serverless workers, preventing remote code execution (RCE) and timeout issues.
+- **Rate Limits:** In-memory sliding-window rate limiter resets across cold serverless instances; global distributed rate limiting across multiple edge POPs requires Redis/Upstash in future scaling.
+
+---
+
+## Future Work
+
+- Multi-region wildcard SSL automation using Vercel Domains API + per-tenant origin isolation by default.
+- Sandboxed build runners (e.g., ephemeral Firecracker/Cloud Run jobs) to compile React, Vite, and Astro GitHub repositories safely.
+- Distributed Redis-backed rate limiting (Upstash) and real Stripe webhook billing subscriptions.
+
+---
+
+## Demo Script
+
+1. **Auth & Quota Foundation (`/login`, `/register`):** Open `/register`, show dark animated theme + Google/GitHub/Email/Password options, demonstrate `"Forgot password?"`, then sign in to reach `/dashboard`.
+2. **Overview & Real Counters (`/dashboard`):** Point out live project/deployment counters, Free plan `5 projects / 500 MB` quota bar, and Recharts analytics.
+3. **Upload Protection & Large Files (`/dashboard/projects` -> project Files tab or `/dashboard/files`):**
+   - Upload a `.zip` missing `index.html` -> demonstrate crisp validation error rejection.
+   - Upload a valid static `.zip` -> show live file tree, preview, and direct-to-Storage staged path message for larger archives.
+4. **Live Deployment, Rollback & AI Assistant (`/dashboard/deployments/[id]`):**
+   - Trigger **Deploy Live**, show real stage progression (`Queued -> Building -> Uploading -> Live`), live URL + QR code, and visit `/s/<slug>`.
+   - Trigger or open a failed deployment (e.g., deleted `index.html` -> Deploy) and click **AI Deployment Assistant** -> show sanitized log explanation and actionable fix card.
+   - Demonstrate one-click **Rollback** on an earlier version in Deployment History.
+5. **Custom Domains & Templates (`/dashboard/domains`, `/dashboard/templates`):**
+   - One-click deploy a built-in template.
+   - Add a domain to display exact CNAME/TXT records and real DNS/SSL pending status (`Edge Pending` until DNS + HTTPS actually resolve).
+
+---
+
+## Mentor Q&A Pack
+
+1. **Q: How do you prevent user-uploaded malicious HTML/JS from stealing other users' dashboard sessions?**
+   - **A:** First, session auth uses `httpOnly`, `SameSite=Lax` cookies rather than readable `localStorage` tokens. Second, CloudNest supports separating the dashboard origin (`NEXT_PUBLIC_APP_URL`) from the site delivery origin (`NEXT_PUBLIC_SITES_ORIGIN`), and `middleware.ts` returns `404`/`403` for `/dashboard*`, `/login`, `/register`, and workspace `/api/*` routes on site/subdomain/custom-domain hosts. We also explicitly document that multiple `/s/<slug>` paths on one sites origin still share origin storage with each other unless each tenant uses a subdomain or custom domain.
+2. **Q: How do you handle uploads larger than Vercel's 4.5 MB serverless body limit safely?**
+   - **A:** `UploadDropzone` sends small batches (`<= 3.75 MB`) directly through the multipart API route, while files `> 3.75 MB` (up to `25 MB` assets or `50 MB` ZIPs) upload directly to owner-scoped Firebase Storage staging (`users/{uid}/staging/{projectId}/...`) governed by Storage Security Rules. The client then submits the staging object path to `/api/projects/[id]/files/upload`, where the server downloads, runs pre-decompression ZIP/extension/quota checks, copies valid files into workspace storage, and deletes the staged blob in `finally`.
+3. **Q: How are `.zip` bombs and path traversal attacks blocked before crashing the Node server?**
+   - **A:** `extractValidatedZipEntries` inspects every JSZip header's uncompressed metadata **before** calling `async('nodebuffer')`, rejecting single files over the cap, declared uncompressed totals over `100 MB`, or compression ratios exceeding `100:1`, while filtering traversal paths (`..`, null bytes, drive prefixes) and executable extensions early.
+4. **Q: Why does the AI Deployment Assistant never leak environment secrets or API keys to Gemini?**
+   - **A:** Before constructing the prompt in `src/lib/ai/gemini-deploy-assistant.ts`, `sanitizeLogTextForAi` strips PEM private keys, `AIza...` Google keys, `ghp_`/`github_pat_` tokens, `AKIA...` AWS keys, Stripe/Razorpay keys, Bearer tokens/JWTs, `KEY/SECRET/TOKEN/PASSWORD=...` pairs, and local filesystem user directories (`/Users/...`, `C:\Users\...`), verified by Vitest unit tests. Gemini is also invoked exclusively on the backend behind session, ownership, and sliding-window rate limits (`10/hr` per user).
+5. **Q: Why don't you execute `npm run build` automatically for imported GitHub repositories?**
+   - **A:** Executing arbitrary user `package.json` install/build scripts directly inside Next.js Vercel serverless functions creates severe remote code execution and secret-exfiltration risk alongside short serverless timeouts. CloudNest instead extracts verified static build directories securely and reserves container/Firecracker build runners for future sandboxed workers.
+
+---
+
+## Resume Bullets
+
+- **Built and security-hardened a multi-tenant static hosting platform (Next.js 14, Firebase Auth/Firestore/Storage)** enforcing owner-scoped Firestore/Storage security rules, CSRF + Edge JWT guards, origin separation between SaaS APIs and hosted sites, AES-256-GCM secret encryption with key-rotation fallback, and automated cleanup of deployment bundles (`sites/{slug}/v{n}`) verified across `25` Vitest unit specs and Playwright security checks.
+- **Engineered a resilient upload & versioned deployment pipeline for serverless environments** featuring pre-decompression zip-bomb (`>100:1` ratio) and executable filtering, direct-to-Storage staging bypassing Vercel's `4.5 MB` body cap for archives up to `50 MB`, immutable deployment snapshots with one-click version rollback, DNS/HTTPS custom domain verification, and privacy-hashed visit analytics.
+- **Integrated a backend-only Google Gemini AI Deployment Assistant (`gemini-2.5-flash-lite`)** with owner authorization, per-user (`10/hr`) and IP (`15/hr`) sliding-window rate limiting, and regex-based log redaction stripping PEM keys, JWTs, API tokens, and local paths prior to inference.

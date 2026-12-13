@@ -20,7 +20,11 @@ export function verifyCsrfOrigin(input: CsrfCheckInput): { ok: boolean; reason?:
     return { ok: true };
   }
 
-  if (input.pathname.startsWith('/api/webhooks/') || input.pathname === '/api/track') {
+  if (
+    input.pathname.startsWith('/api/webhooks/') ||
+    input.pathname === '/api/track' ||
+    input.pathname === '/api/forms/submit'
+  ) {
     return { ok: true };
   }
 

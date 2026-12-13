@@ -1,13 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { FilePlus2, FolderOpen, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { FilePlus2, FolderOpen, RefreshCw, Search } from 'lucide-react';
 import { EmptyState } from '@/components/shared/empty-state';
 import { ErrorState } from '@/components/shared/error-state';
 import { PageSkeleton } from '@/components/shared/page-skeleton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
 import type { FileDoc } from '@/lib/schemas/firestore';
 import { formatBytes } from '@/lib/utils/format';
@@ -40,6 +41,19 @@ export function FilesTab({ projectId }: FilesTabProps) {
     mode: 'rename' | 'move';
   } | null>(null);
   const [deletingFile, setDeletingFile] = useState<FileDoc | null>(null);
+  const [treeQuery, setTreeQuery] = useState('');
+  const [treeSort, setTreeSort] = useState<'name' | 'size' | 'updated'>('name');
+
+  const visibleFiles = useMemo(() => {
+    const q = treeQuery.trim().toLowerCase();
+    return [...files]
+      .filter((f) => (!q ? true : f.path.toLowerCase().includes(q)))
+      .sort((a, b) => {
+        if (treeSort === 'size') return b.sizeBytes - a.sizeBytes;
+        if (treeSort === 'updated') return b.updatedAt.localeCompare(a.updatedAt);
+        return a.path.localeCompare(b.path);
+      });
+  }, [files, treeQuery, treeSort]);
 
   const loadFiles = useCallback(async () => {
     setLoading(true);
@@ -222,10 +236,36 @@ export function FilesTab({ projectId }: FilesTabProps) {
               </div>
             </CardHeader>
 
-            <CardContent className="max-h-[480px] flex-1 overflow-y-auto px-3 pb-4">
+            <CardContent className="max-h-[480px] flex-1 space-y-2.5 overflow-y-auto px-3 pb-4">
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    type="search"
+                    value={treeQuery}
+                    onChange={(e) => setTreeQuery(e.target.value)}
+                    placeholder="Filter files..."
+                    className="h-8 pl-8 text-xs"
+                    aria-label="Filter project files"
+                  />
+                </div>
+                <select
+                  aria-label="Sort project files"
+                  value={treeSort}
+                  onChange={(e) => setTreeSort(e.target.value as 'name' | 'size' | 'updated')}
+                  className="h-8 rounded-lg border border-input bg-card px-2 text-[11px] text-foreground"
+                >
+                  <option value="name">A-Z</option>
+                  <option value="size">Size</option>
+                  <option value="updated">Recent</option>
+                </select>
+              </div>
               <FileTree
                 projectId={projectId}
-                files={files}
+                files={visibleFiles}
                 activeFileId={activeFileId}
                 onSelectFile={(file) => void openFile(file)}
                 onRenameFile={(file) => setRenameMoveState({ file, mode: 'rename' })}

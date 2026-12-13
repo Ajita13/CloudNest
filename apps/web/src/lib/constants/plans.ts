@@ -114,10 +114,10 @@ export const ACCENT_COLOR_PRESETS: Record<
     ringHsl: '38 92% 55%',
   },
   rose: {
-    label: 'Laser Rose',
-    swatch: '#F43F5E',
-    primaryHsl: '350 89% 60%',
-    accentHsl: '330 81% 60%',
-    ringHsl: '350 89% 62%',
+    label: 'CloudNest Crimson',
+    swatch: '#E5142B',
+    primaryHsl: '354 84% 49%',
+    accentHsl: '354 84% 49%',
+    ringHsl: '354 84% 49%',
   },
 };

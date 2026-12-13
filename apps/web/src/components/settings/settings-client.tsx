@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Image from 'next/image';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTheme } from 'next-themes';
@@ -12,6 +12,7 @@ import {
   CheckCheck,
   Copy,
   CreditCard,
+  Download,
   KeyRound,
   Laptop,
   LogOut,
@@ -19,6 +20,7 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  Search,
   Shield,
   Sparkles,
   Sun,
@@ -28,6 +30,7 @@ import {
 import { GitHubConnectionCard } from '@/components/github/github-connection-card';
 import { applyAccentColorCssVars } from '@/components/layout/appearance-sync';
 import { BillingPanel } from '@/components/settings/billing-panel';
+import { ErrorState } from '@/components/shared/error-state';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -39,6 +42,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { PaginationControls } from '@/components/ui/pagination-controls';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/hooks/use-auth';
@@ -52,6 +56,7 @@ import type {
   NotificationPreferences,
   UserDoc,
 } from '@/lib/schemas/firestore';
+import { downloadCsvFile } from '@/lib/utils/csv';
 import { formatRelativeTime } from '@/lib/utils/format';
 
 type SettingsTab = 'profile' | 'appearance' | 'security' | 'api-keys' | 'notifications' | 'billing';
@@ -97,6 +102,10 @@ function SettingsContent() {
   const [security, setSecurity] = useState<SecurityOverview | null>(null);
   const [activityLogs, setActivityLogs] = useState<ActivityLogDoc[]>([]);
   const [loadingSecurity, setLoadingSecurity] = useState(false);
+  const [securityError, setSecurityError] = useState<string | null>(null);
+  const [activitySearch, setActivitySearch] = useState('');
+  const [activityTypeFilter, setActivityTypeFilter] = useState<string>('all');
+  const [activityPage, setActivityPage] = useState(1);
   const [revokingSessions, setRevokingSessions] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -109,6 +118,8 @@ function SettingsContent() {
   // API Keys state
   const [apiKeys, setApiKeys] = useState<PublicApiKey[]>([]);
   const [loadingKeys, setLoadingKeys] = useState(false);
+  const [keysError, setKeysError] = useState<string | null>(null);
+  const [keysPage, setKeysPage] = useState(1);
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyScope, setNewKeyScope] = useState<ApiKeyDoc['scope']>('deploy');
   const [creatingKey, setCreatingKey] = useState(false);
@@ -125,6 +136,10 @@ function SettingsContent() {
     },
   );
   const [notifications, setNotifications] = useState<NotificationDoc[]>([]);
+  const [loadingNotifications, setLoadingNotifications] = useState(false);
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
+  const [notifPage, setNotifPage] = useState(1);
+  const [clearingNotifs, setClearingNotifs] = useState(false);
   const [savingNotifPrefs, setSavingNotifPrefs] = useState(false);
 
   useEffect(() => {
@@ -139,19 +154,26 @@ function SettingsContent() {
 
   const loadSecurityAndActivity = useCallback(async () => {
     setLoadingSecurity(true);
+    setSecurityError(null);
     try {
       const [secRes, actRes] = await Promise.all([
         fetch('/api/settings/security', { cache: 'no-store' }),
         fetch('/api/activity', { cache: 'no-store' }),
       ]);
-      if (secRes.ok) {
-        const secData = (await secRes.json()) as { security?: SecurityOverview };
-        if (secData.security) setSecurity(secData.security);
+      if (!secRes.ok) {
+        const errJson = (await secRes.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errJson.error ?? `Unable to load security overview (${secRes.status})`);
       }
-      if (actRes.ok) {
-        const actData = (await actRes.json()) as { logs?: ActivityLogDoc[] };
-        setActivityLogs(actData.logs ?? []);
+      if (!actRes.ok) {
+        const errJson = (await actRes.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errJson.error ?? `Unable to load audit activity (${actRes.status})`);
       }
+      const secData = (await secRes.json()) as { security?: SecurityOverview };
+      const actData = (await actRes.json()) as { logs?: ActivityLogDoc[] };
+      if (secData.security) setSecurity(secData.security);
+      setActivityLogs(actData.logs ?? []);
+    } catch (err) {
+      setSecurityError(err instanceof Error ? err.message : 'Unable to load security & activity.');
     } finally {
       setLoadingSecurity(false);
     }
@@ -159,22 +181,35 @@ function SettingsContent() {
 
   const loadApiKeys = useCallback(async () => {
     setLoadingKeys(true);
+    setKeysError(null);
     try {
       const res = await fetch('/api/settings/api-keys', { cache: 'no-store' });
-      if (res.ok) {
-        const data = (await res.json()) as { keys?: PublicApiKey[] };
-        setApiKeys(data.keys ?? []);
+      const data = (await res.json()) as { keys?: PublicApiKey[]; error?: string };
+      if (!res.ok) {
+        throw new Error(data.error ?? `Unable to load API keys (${res.status})`);
       }
+      setApiKeys(data.keys ?? []);
+    } catch (err) {
+      setKeysError(err instanceof Error ? err.message : 'Unable to load personal API keys.');
     } finally {
       setLoadingKeys(false);
     }
   }, []);
 
   const loadNotifications = useCallback(async () => {
-    const res = await fetch('/api/notifications', { cache: 'no-store' });
-    if (res.ok) {
-      const data = (await res.json()) as { notifications?: NotificationDoc[] };
+    setLoadingNotifications(true);
+    setNotificationsError(null);
+    try {
+      const res = await fetch('/api/notifications', { cache: 'no-store' });
+      const data = (await res.json()) as { notifications?: NotificationDoc[]; error?: string };
+      if (!res.ok) {
+        throw new Error(data.error ?? `Unable to load notifications (${res.status})`);
+      }
       setNotifications(data.notifications ?? []);
+    } catch (err) {
+      setNotificationsError(err instanceof Error ? err.message : 'Unable to load notifications.');
+    } finally {
+      setLoadingNotifications(false);
     }
   }, []);
 
@@ -346,17 +381,75 @@ function SettingsContent() {
   };
 
   const handleMarkAllRead = async () => {
-    const res = await fetch('/api/notifications', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { notifications?: NotificationDoc[] };
+    try {
+      const res = await fetch('/api/notifications', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json()) as { notifications?: NotificationDoc[]; error?: string };
+      if (!res.ok) throw new Error(data.error ?? 'Failed to mark notifications read.');
       setNotifications(data.notifications ?? []);
       toast.success('All notifications marked as read.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to mark notifications read.');
     }
   };
+
+  const handleClearReadNotifications = async () => {
+    setClearingNotifs(true);
+    try {
+      const res = await fetch('/api/notifications', { method: 'DELETE' });
+      const data = (await res.json()) as {
+        notifications?: NotificationDoc[];
+        deleted?: number;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error ?? 'Failed to clear notifications.');
+      setNotifications(data.notifications ?? []);
+      setNotifPage(1);
+      toast.success(
+        data.deleted
+          ? `Cleared ${data.deleted} read notification${data.deleted === 1 ? '' : 's'}.`
+          : 'No read notifications to clear.',
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to clear notifications.');
+    } finally {
+      setClearingNotifs(false);
+    }
+  };
+
+  const filteredActivity = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    return activityLogs.filter((entry) => {
+      if (activityTypeFilter !== 'all' && entry.resourceType !== activityTypeFilter) return false;
+      if (!q) return true;
+      return (
+        entry.resourceName.toLowerCase().includes(q) ||
+        entry.action.toLowerCase().includes(q) ||
+        entry.details.toLowerCase().includes(q)
+      );
+    });
+  }, [activityLogs, activitySearch, activityTypeFilter]);
+
+  useEffect(() => {
+    setActivityPage(1);
+  }, [activitySearch, activityTypeFilter]);
+
+  const SETTINGS_PAGE_SIZE = 8;
+  const activityPageItems = filteredActivity.slice(
+    (activityPage - 1) * SETTINGS_PAGE_SIZE,
+    activityPage * SETTINGS_PAGE_SIZE,
+  );
+  const apiKeyPageItems = apiKeys.slice(
+    (keysPage - 1) * SETTINGS_PAGE_SIZE,
+    keysPage * SETTINGS_PAGE_SIZE,
+  );
+  const notifPageItems = notifications.slice(
+    (notifPage - 1) * SETTINGS_PAGE_SIZE,
+    notifPage * SETTINGS_PAGE_SIZE,
+  );
 
   const copyText = async (value: string, label: string) => {
     await navigator.clipboard.writeText(value);
@@ -735,7 +828,7 @@ function SettingsContent() {
 
           <Card>
             <CardHeader>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <CardTitle className="flex items-center gap-2">
                     <Activity className="h-4 w-4 text-primary" />
@@ -745,40 +838,114 @@ function SettingsContent() {
                     Audit trail of deployments, API tokens, plan upgrades, and account actions.
                   </CardDescription>
                 </div>
-                <Badge variant="outline">{activityLogs.length} events</Badge>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="outline">{filteredActivity.length} events</Badge>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={filteredActivity.length === 0}
+                    onClick={() => {
+                      downloadCsvFile(
+                        'cloudnest-audit-activity',
+                        ['Timestamp', 'Resource Type', 'Resource', 'Action', 'Details'],
+                        filteredActivity.map((entry) => [
+                          entry.createdAt,
+                          entry.resourceType,
+                          entry.resourceName,
+                          entry.action,
+                          entry.details,
+                        ]),
+                      );
+                      toast.success(`Exported ${filteredActivity.length} audit events to CSV.`);
+                    }}
+                  >
+                    <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                    Export CSV
+                  </Button>
+                </div>
+              </div>
+              <div className="flex flex-col gap-2 pt-3 sm:flex-row">
+                <div className="relative flex-1">
+                  <Search
+                    className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    type="search"
+                    value={activitySearch}
+                    onChange={(e) => setActivitySearch(e.target.value)}
+                    placeholder="Filter events by project, action, or details..."
+                    className="pl-9"
+                    aria-label="Filter activity log"
+                  />
+                </div>
+                <select
+                  aria-label="Filter activity resource type"
+                  value={activityTypeFilter}
+                  onChange={(e) => setActivityTypeFilter(e.target.value)}
+                  className="h-10 rounded-[10px] border border-border bg-background/70 px-3 text-sm text-foreground"
+                >
+                  <option value="all">All resources</option>
+                  <option value="project">Projects</option>
+                  <option value="deployment">Deployments</option>
+                  <option value="domain">Domains</option>
+                  <option value="api_key">API Keys</option>
+                  <option value="billing">Billing</option>
+                  <option value="account">Account</option>
+                </select>
               </div>
             </CardHeader>
-            <CardContent>
-              {activityLogs.length === 0 ? (
+            <CardContent className="space-y-4">
+              {securityError ? (
+                <ErrorState
+                  message={securityError}
+                  onRetry={() => void loadSecurityAndActivity()}
+                />
+              ) : loadingSecurity ? (
+                <Skeleton className="h-32 w-full" />
+              ) : filteredActivity.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
-                  No account activity recorded yet. Deploy a site or generate a token to populate
-                  this audit trail.
+                  {activityLogs.length === 0
+                    ? 'No account activity recorded yet. Deploy a site or generate a token to populate this audit trail.'
+                    : 'No audit events match your current search filters.'}
                 </p>
               ) : (
-                <ul className="divide-y divide-border/60">
-                  {activityLogs.slice(0, 12).map((entry) => (
-                    <li
-                      key={entry.id}
-                      className="flex items-start justify-between gap-4 py-3 text-sm"
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <Badge variant="secondary" className="text-[11px] capitalize">
-                            {entry.resourceType.replace('_', ' ')}
-                          </Badge>
-                          <span className="font-medium text-foreground">{entry.resourceName}</span>
+                <>
+                  <ul className="divide-y divide-border/60">
+                    {activityPageItems.map((entry) => (
+                      <li
+                        key={entry.id}
+                        className="flex items-start justify-between gap-4 py-3 text-sm"
+                      >
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <Badge variant="secondary" className="text-[11px] capitalize">
+                              {entry.resourceType.replace('_', ' ')}
+                            </Badge>
+                            <span className="font-medium text-foreground">
+                              {entry.resourceName}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            <code className="text-[11px] text-primary">{entry.action}</code>
+                            {entry.details ? ` — ${entry.details}` : ''}
+                          </p>
                         </div>
-                        <p className="mt-0.5 text-xs text-muted-foreground">
-                          <code className="text-[11px] text-primary">{entry.action}</code>
-                          {entry.details ? ` — ${entry.details}` : ''}
-                        </p>
-                      </div>
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {formatRelativeTime(entry.createdAt)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {formatRelativeTime(entry.createdAt)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <PaginationControls
+                    page={activityPage}
+                    pageSize={SETTINGS_PAGE_SIZE}
+                    totalItems={filteredActivity.length}
+                    onPageChange={setActivityPage}
+                    itemLabel="events"
+                  />
+                </>
               )}
             </CardContent>
           </Card>
@@ -886,42 +1053,56 @@ function SettingsContent() {
               <CardTitle>Active API Tokens</CardTitle>
               <CardDescription>Revoke any token immediately if compromised.</CardDescription>
             </CardHeader>
-            <CardContent>
-              {loadingKeys ? (
+            <CardContent className="space-y-4">
+              {keysError ? (
+                <ErrorState message={keysError} onRetry={() => void loadApiKeys()} />
+              ) : loadingKeys ? (
                 <Skeleton className="h-24 w-full" />
               ) : apiKeys.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   No personal API keys created yet.
                 </p>
               ) : (
-                <ul className="divide-y divide-border/60">
-                  {apiKeys.map((keyItem) => (
-                    <li key={keyItem.id} className="flex items-center justify-between gap-4 py-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium text-foreground">{keyItem.name}</span>
-                          <Badge variant="outline" className="text-[11px]">
-                            {keyItem.scope}
-                          </Badge>
+                <>
+                  <ul className="divide-y divide-border/60">
+                    {apiKeyPageItems.map((keyItem) => (
+                      <li key={keyItem.id} className="flex items-center justify-between gap-4 py-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium text-foreground">{keyItem.name}</span>
+                            <Badge variant="outline" className="text-[11px]">
+                              {keyItem.scope}
+                            </Badge>
+                          </div>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            <code className="font-mono">{keyItem.prefix}</code> • Created{' '}
+                            {formatRelativeTime(keyItem.createdAt)}
+                            {keyItem.lastUsedAt
+                              ? ` • Last used ${formatRelativeTime(keyItem.lastUsedAt)}`
+                              : ''}
+                          </p>
                         </div>
-                        <p className="mt-0.5 text-xs text-muted-foreground">
-                          <code className="font-mono">{keyItem.prefix}</code> • Created{' '}
-                          {formatRelativeTime(keyItem.createdAt)}
-                        </p>
-                      </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="destructive"
-                        loading={revokingKeyId === keyItem.id}
-                        onClick={() => void handleRevokeApiKey(keyItem.id)}
-                      >
-                        <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                        Revoke
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="destructive"
+                          loading={revokingKeyId === keyItem.id}
+                          onClick={() => void handleRevokeApiKey(keyItem.id)}
+                        >
+                          <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                          Revoke
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                  <PaginationControls
+                    page={keysPage}
+                    pageSize={SETTINGS_PAGE_SIZE}
+                    totalItems={apiKeys.length}
+                    onPageChange={setKeysPage}
+                    itemLabel="API keys"
+                  />
+                </>
               )}
             </CardContent>
           </Card>
@@ -987,48 +1168,75 @@ function SettingsContent() {
           </Card>
 
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
+            <CardHeader className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <CardTitle>Notification Center History</CardTitle>
                 <CardDescription>
                   Recent deploy, domain, security, and billing alerts.
                 </CardDescription>
               </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void handleMarkAllRead()}
-              >
-                <CheckCheck className="mr-1.5 h-3.5 w-3.5" />
-                Mark all read
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={notifications.length === 0}
+                  onClick={() => void handleMarkAllRead()}
+                >
+                  <CheckCheck className="mr-1.5 h-3.5 w-3.5" />
+                  Mark all read
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  loading={clearingNotifs}
+                  disabled={!notifications.some((n) => n.read)}
+                  onClick={() => void handleClearReadNotifications()}
+                >
+                  <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                  Clear read
+                </Button>
+              </div>
             </CardHeader>
-            <CardContent>
-              {notifications.length === 0 ? (
+            <CardContent className="space-y-4">
+              {notificationsError ? (
+                <ErrorState message={notificationsError} onRetry={() => void loadNotifications()} />
+              ) : loadingNotifications ? (
+                <Skeleton className="h-28 w-full" />
+              ) : notifications.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   No notifications recorded yet.
                 </p>
               ) : (
-                <ul className="divide-y divide-border/60">
-                  {notifications.map((item) => (
-                    <li
-                      key={item.id}
-                      className="flex items-start justify-between gap-4 py-3 text-sm"
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium text-foreground">{item.title}</span>
-                          {!item.read && <Badge variant="default">Unread</Badge>}
+                <>
+                  <ul className="divide-y divide-border/60">
+                    {notifPageItems.map((item) => (
+                      <li
+                        key={item.id}
+                        className="flex items-start justify-between gap-4 py-3 text-sm"
+                      >
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium text-foreground">{item.title}</span>
+                            {!item.read && <Badge variant="default">Unread</Badge>}
+                          </div>
+                          <p className="mt-0.5 text-xs text-muted-foreground">{item.message}</p>
                         </div>
-                        <p className="mt-0.5 text-xs text-muted-foreground">{item.message}</p>
-                      </div>
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {formatRelativeTime(item.createdAt)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {formatRelativeTime(item.createdAt)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <PaginationControls
+                    page={notifPage}
+                    pageSize={SETTINGS_PAGE_SIZE}
+                    totalItems={notifications.length}
+                    onPageChange={setNotifPage}
+                    itemLabel="notifications"
+                  />
+                </>
               )}
             </CardContent>
           </Card>

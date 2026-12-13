@@ -2,6 +2,10 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { decryptEnvValue, encryptEnvValue } from '@/lib/crypto/env-vars';
 import { getAdminDb } from '@/lib/firebase/admin';
+import {
+  runProjectMutationTransaction,
+  type ProjectTransactionDb,
+} from '@/lib/firebase/project-cleanup';
 import { ProjectRepositoryError } from '@/lib/firebase/projects';
 import {
   envVarTargetSchema,
@@ -32,7 +36,7 @@ async function requireOwnedProject(projectId: string, uid: string) {
   if (project.ownerId !== uid) {
     throw new ProjectRepositoryError('Forbidden.', 403);
   }
-  return { db, projectRef };
+  return { db, projectRef, project };
 }
 
 function varIdFromKey(key: string): string {
@@ -61,38 +65,51 @@ export async function upsertProjectEnvVar(
   uid: string,
   input: { key: string; value: string; target?: string },
 ): Promise<MaskedEnvVar> {
-  const { projectRef } = await requireOwnedProject(projectId, uid);
+  const db = getAdminDb();
+  if (!db) {
+    throw new ProjectRepositoryError('Firebase Admin Firestore is not configured.', 503);
+  }
+
   const normalizedKey = input.key.trim().toUpperCase();
   const target = envVarTargetSchema.parse(input.target ?? 'all');
   const encrypted = encryptEnvValue(input.value);
   const id = varIdFromKey(normalizedKey);
-  const now = new Date().toISOString();
 
-  const ref = projectRef.collection('envVars').doc(id);
-  const existing = await ref.get();
-  const createdAt = existing.exists
-    ? ((existing.data() as Partial<ProjectEnvVarDoc>).createdAt ?? now)
-    : now;
-
-  const doc = projectEnvVarSchema.parse({
-    id,
+  return runProjectMutationTransaction({
+    db: db as unknown as ProjectTransactionDb,
     projectId,
-    ownerId: uid,
-    key: normalizedKey,
-    ...encrypted,
-    target,
-    createdAt,
-    updatedAt: now,
-  });
+    uid,
+    action: 'updated with environment variables',
+    createError: (message, status) => new ProjectRepositoryError(message, status),
+    mutate: async ({ tx, projectRef }) => {
+      const ref = projectRef.collection('envVars').doc(id);
+      const existing = await tx.get(ref);
+      const now = new Date().toISOString();
+      const createdAt = existing.exists
+        ? ((existing.data() as Partial<ProjectEnvVarDoc>).createdAt ?? now)
+        : now;
 
-  await ref.set(doc);
-  return {
-    id: doc.id,
-    key: doc.key,
-    maskedPreview: doc.maskedPreview,
-    target: doc.target,
-    updatedAt: doc.updatedAt,
-  };
+      const doc = projectEnvVarSchema.parse({
+        id,
+        projectId,
+        ownerId: uid,
+        key: normalizedKey,
+        ...encrypted,
+        target,
+        createdAt,
+        updatedAt: now,
+      });
+
+      tx.set(ref, doc);
+      return {
+        id: doc.id,
+        key: doc.key,
+        maskedPreview: doc.maskedPreview,
+        target: doc.target,
+        updatedAt: doc.updatedAt,
+      };
+    },
+  });
 }
 
 export async function revealProjectEnvVar(
@@ -121,6 +138,19 @@ export async function deleteProjectEnvVar(
   uid: string,
   varId: string,
 ): Promise<void> {
-  const { projectRef } = await requireOwnedProject(projectId, uid);
-  await projectRef.collection('envVars').doc(varId).delete();
+  const db = getAdminDb();
+  if (!db) {
+    throw new ProjectRepositoryError('Firebase Admin Firestore is not configured.', 503);
+  }
+
+  await runProjectMutationTransaction({
+    db: db as unknown as ProjectTransactionDb,
+    projectId,
+    uid,
+    action: 'modified by deleting environment variables',
+    createError: (message, status) => new ProjectRepositoryError(message, status),
+    mutate: async ({ tx, projectRef }) => {
+      tx.delete(projectRef.collection('envVars').doc(varId));
+    },
+  });
 }

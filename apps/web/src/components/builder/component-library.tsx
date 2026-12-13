@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import {
   Box,
+  Cpu,
   CreditCard,
   FileText,
   GripVertical,
@@ -38,6 +39,7 @@ const iconByType: Record<BuilderBlockType, React.ComponentType<{ className?: str
   image: ImageIcon,
   button: MousePointerClick,
   section: Box,
+  app_portal: Cpu,
 };
 
 export function ComponentLibrary({ onOpenPagesModal }: { onOpenPagesModal: () => void }) {

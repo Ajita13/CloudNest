@@ -1,6 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { listUserNotifications, markNotificationsRead } from '@/lib/firebase/activity';
+import {
+  deleteNotifications,
+  listUserNotifications,
+  markNotificationsRead,
+} from '@/lib/firebase/activity';
 import { getAuthenticatedUser } from '@/lib/firebase/session';
 
 export const runtime = 'nodejs';
@@ -41,4 +45,16 @@ export async function PATCH(request: NextRequest) {
   await markNotificationsRead(user.uid, parsed.data.notificationId);
   const updated = await listUserNotifications(user.uid);
   return NextResponse.json(updated);
+}
+
+export async function DELETE(request: NextRequest) {
+  const user = await getAuthenticatedUser('full');
+  if (!user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const id = new URL(request.url).searchParams.get('id')?.trim() || undefined;
+  const deleted = await deleteNotifications(user.uid, id);
+  const updated = await listUserNotifications(user.uid);
+  return NextResponse.json({ ...updated, deleted });
 }

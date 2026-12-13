@@ -84,9 +84,22 @@ export async function middleware(request: NextRequest) {
     appUrl: process.env.NEXT_PUBLIC_APP_URL,
   });
 
-  // 0) Isolate user-site origins: block dashboard, auth, and private workspace APIs on dedicated site/custom hosts
-  const isWildcardOrSitesHost = isDedicatedSitesHost || Boolean(subdomainSlug);
-  if (isWildcardOrSitesHost && isBlockedOnUserSiteOrigin(pathname)) {
+  // 0) Isolate user-site origins: block dashboard, auth, and private workspace APIs on dedicated site/subdomain/custom hosts
+  const isUnknownCustomCandidate =
+    Boolean(cleanHost) &&
+    !isDedicatedSitesHost &&
+    !subdomainSlug &&
+    !getAppHostnames().has(cleanHost) &&
+    !isPlatformPreviewHost(cleanHost) &&
+    pathname !== '/api/domains/resolve';
+
+  const resolvedCustomSlug = isUnknownCustomCandidate
+    ? await resolveCustomHostInEdge(request, cleanHost)
+    : null;
+
+  const isUserSiteHost =
+    isDedicatedSitesHost || Boolean(subdomainSlug) || Boolean(resolvedCustomSlug);
+  if (isUserSiteHost && isBlockedOnUserSiteOrigin(pathname)) {
     if (pathname.startsWith('/api/')) {
       return NextResponse.json(
         { error: 'Dashboard and workspace APIs are blocked on user-site origins.' },
@@ -111,7 +124,12 @@ export async function middleware(request: NextRequest) {
   if (pathname.startsWith('/api/')) {
     // 1) Block untrusted site-preview contexts from querying private dashboard APIs
     const refererHeader = request.headers.get('referer');
-    if (refererHeader && pathname !== '/api/track' && !pathname.includes('/files/preview/')) {
+    if (
+      refererHeader &&
+      pathname !== '/api/track' &&
+      pathname !== '/api/forms/submit' &&
+      !pathname.includes('/files/preview/')
+    ) {
       try {
         const refPath = new URL(refererHeader).pathname;
         if (refPath.startsWith('/s/') || refPath.includes('/files/preview/')) {
@@ -167,28 +185,23 @@ export async function middleware(request: NextRequest) {
     if (subdomainSlug) {
       const targetPath =
         pathname === '/' ? `/s/${subdomainSlug}` : `/s/${subdomainSlug}${pathname}`;
-      return NextResponse.rewrite(new URL(`${targetPath}${search}`, request.url));
+      const requestHeaders = new Headers(request.headers);
+      requestHeaders.set('x-cloudnest-mount-root', '/');
+      requestHeaders.set('x-cloudnest-public-pathname', pathname);
+      return NextResponse.rewrite(new URL(`${targetPath}${search}`, request.url), {
+        request: { headers: requestHeaders },
+      });
     }
 
-    if (
-      cleanHost &&
-      !isDedicatedSitesHost &&
-      !getAppHostnames().has(cleanHost) &&
-      !isPlatformPreviewHost(cleanHost)
-    ) {
-      const customSlug = await resolveCustomHostInEdge(request, cleanHost);
-      if (customSlug) {
-        if (isBlockedOnUserSiteOrigin(pathname)) {
-          return pathname.startsWith('/api/')
-            ? NextResponse.json(
-                { error: 'Dashboard and workspace APIs are blocked on custom site domains.' },
-                { status: 403 },
-              )
-            : new NextResponse('Not Found', { status: 404 });
-        }
-        const targetPath = pathname === '/' ? `/s/${customSlug}` : `/s/${customSlug}${pathname}`;
-        return NextResponse.rewrite(new URL(`${targetPath}${search}`, request.url));
-      }
+    if (resolvedCustomSlug) {
+      const targetPath =
+        pathname === '/' ? `/s/${resolvedCustomSlug}` : `/s/${resolvedCustomSlug}${pathname}`;
+      const requestHeaders = new Headers(request.headers);
+      requestHeaders.set('x-cloudnest-mount-root', '/');
+      requestHeaders.set('x-cloudnest-public-pathname', pathname);
+      return NextResponse.rewrite(new URL(`${targetPath}${search}`, request.url), {
+        request: { headers: requestHeaders },
+      });
     }
   }
 

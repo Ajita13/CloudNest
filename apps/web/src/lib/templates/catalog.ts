@@ -1,3 +1,4 @@
+import { buildRichSaffronEmberBuilderState } from '@/lib/ai/site-generator';
 import { compileBuilderToFiles } from '@/lib/builder/compiler';
 import type { BuilderBlock, BuilderDocument, BuilderTheme } from '@/lib/builder/types';
 import type { TemplateCategory } from '@/lib/schemas/templates';
@@ -438,125 +439,12 @@ export const BUILT_IN_TEMPLATES: BuiltInTemplate[] = [
     name: 'Saffron & Ember Bistro',
     category: 'Restaurant',
     description:
-      'Warm dining showcase with seasonal menu highlights, dish gallery, chef quote, and table booking.',
+      'Complete wood-fired dining experience with story, chef bio, categorized filterable menu, specials, gallery lightbox, opening hours, and reservation request form.',
     tags: ['Dining', 'Menu', 'Reservations'],
     featured: true,
     accentPrimary: '#F59E0B',
     accentSecondary: '#EF4444',
-    builderState: {
-      version: 1,
-      theme: makeTheme({
-        primaryColor: '#F59E0B',
-        accentColor: '#EF4444',
-        backgroundColor: '#120C08',
-        surfaceColor: '#1E140E',
-        textColor: '#FEF3C7',
-        fontFamily: 'plus-jakarta',
-      }),
-      pages: [
-        {
-          id: 'page_home',
-          name: 'Home',
-          path: '/',
-          seo: {
-            title: 'Saffron & Ember — Wood-Fired Seasonal Kitchen',
-            description: 'Craft wood-fired dining, curated wines, and private table reservations.',
-            ogImageUrl: '',
-          },
-          blocks: [
-            b(
-              'nav_1',
-              'navbar',
-              {
-                brand: 'Saffron & Ember',
-                links: [
-                  { label: 'Menu', href: '#features' },
-                  { label: 'Reserve', href: '#contact' },
-                ],
-                ctaLabel: 'Book Table',
-                ctaHref: '#contact',
-              },
-              { paddingY: 'sm' },
-            ),
-            b(
-              'hero_1',
-              'hero',
-              {
-                eyebrow: 'Open Tue – Sun • 5pm – 11pm',
-                headline: 'Wood-fired seasonal plates crafted nightly.',
-                subtext:
-                  'Heirloom produce, open-hearth roasting, and natural cellar pairings in downtown.',
-                primaryLabel: 'Reserve a Table',
-                primaryHref: '#contact',
-                secondaryLabel: 'Explore Menu',
-                secondaryHref: '#features',
-                imageUrl: '',
-              },
-              { paddingY: 'lg', textAlign: 'center' },
-            ),
-            b('feat_1', 'features', {
-              heading: 'Tasting Menu Highlights',
-              subheading: 'Prepared daily from local farms.',
-              items: [
-                {
-                  title: 'Charred Heirloom Carrots',
-                  description: 'Whipped labneh, pistachio dukkah, wildflower honey ($16).',
-                },
-                {
-                  title: 'Hearth-Roasted Sea Bass',
-                  description: 'Saffron fennel broth, blistered cherry tomatoes ($34).',
-                },
-                {
-                  title: 'Smoked Cardamom Tart',
-                  description: 'Burnt vanilla cream and salted caramel ($14).',
-                },
-              ],
-            }),
-            b('gal_1', 'gallery', {
-              heading: 'Inside the Kitchen',
-              items: [
-                {
-                  caption: 'Wood-Fired Plates',
-                  imageUrl:
-                    'https://images.unsplash.com/photo-1544025162-d76694265947?auto=format&fit=crop&w=900&q=80',
-                },
-                {
-                  caption: 'Evening Dining Room',
-                  imageUrl:
-                    'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=900&q=80',
-                },
-                {
-                  caption: 'Artisan Cocktails',
-                  imageUrl:
-                    'https://images.unsplash.com/photo-1514362545857-3bc16c4c7d1b?auto=format&fit=crop&w=900&q=80',
-                },
-              ],
-            }),
-            b(
-              'contact_1',
-              'contact',
-              {
-                heading: 'Request a Reservation',
-                subtext: 'Include preferred date, party size, and dietary notes.',
-                buttonLabel: 'Request Table',
-                recipientEmail: 'reservations@saffronember.example',
-              },
-              { textAlign: 'center' },
-            ),
-            b(
-              'foot_1',
-              'footer',
-              {
-                brand: 'Saffron & Ember',
-                copyright: '© 2026 Saffron & Ember Bistro • 214 Oak Street',
-                links: [{ label: 'Menu', href: '#features' }],
-              },
-              { paddingY: 'sm' },
-            ),
-          ],
-        },
-      ],
-    },
+    builderState: buildRichSaffronEmberBuilderState(),
   },
   {
     id: 'kinetic-agency',

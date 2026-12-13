@@ -46,7 +46,7 @@ function getStatusVariant(
 ): 'success' | 'warning' | 'destructive' | 'secondary' {
   if (status === 'live') return 'success';
   if (status === 'building') return 'warning';
-  if (status === 'failed') return 'destructive';
+  if (status === 'failed' || status === 'deleting') return 'destructive';
   return 'secondary';
 }
 
@@ -59,6 +59,7 @@ export function ProjectCard({
   onDelete,
 }: ProjectCardProps) {
   const toast = useToast();
+  const isDeleting = project.status === 'deleting';
 
   const resolvedUrl =
     project.liveUrl.startsWith('http://') || project.liveUrl.startsWith('https://')
@@ -89,7 +90,7 @@ export function ProjectCard({
         </Button>
       </DropdownTrigger>
       <DropdownContent align="end">
-        <DropdownItem onSelect={() => onDeploy(project)}>
+        <DropdownItem disabled={isDeleting} onSelect={() => onDeploy(project)}>
           <Rocket className="h-4 w-4 text-[#E5142B]" aria-hidden="true" />
           Deploy
         </DropdownItem>
@@ -99,11 +100,11 @@ export function ProjectCard({
             Open Workspace
           </Link>
         </DropdownItem>
-        <DropdownItem onSelect={() => onRename(project)}>
+        <DropdownItem disabled={isDeleting} onSelect={() => onRename(project)}>
           <Pencil className="h-4 w-4 text-[#E5142B]" aria-hidden="true" />
           Rename
         </DropdownItem>
-        <DropdownItem onSelect={() => onDuplicate(project)}>
+        <DropdownItem disabled={isDeleting} onSelect={() => onDuplicate(project)}>
           <CopyPlus className="h-4 w-4 text-[#E5142B]" aria-hidden="true" />
           Duplicate
         </DropdownItem>
@@ -113,7 +114,7 @@ export function ProjectCard({
           className="text-[#E5142B] focus:text-[#C20F23]"
         >
           <Trash2 className="h-4 w-4" aria-hidden="true" />
-          Delete
+          {isDeleting ? 'Retry Deletion' : 'Delete'}
         </DropdownItem>
       </DropdownContent>
     </Dropdown>
@@ -158,6 +159,12 @@ export function ProjectCard({
         </div>
 
         <div className="flex items-center gap-2">
+          {isDeleting ? (
+            <Button type="button" variant="destructive" size="sm" onClick={() => onDelete(project)}>
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Retry Deletion
+            </Button>
+          ) : null}
           <Button asChild variant="glass" size="sm">
             <Link href={`/dashboard/projects/${project.id}`}>Manage</Link>
           </Button>
@@ -227,12 +234,25 @@ export function ProjectCard({
           ) : null}
         </div>
 
-        <div className="mt-4 flex items-center justify-between border-t border-border/60 pt-3 text-xs text-muted-foreground">
-          <span>
-            {project.publishedAt
-              ? `Deployed ${formatRelativeTime(project.publishedAt)}`
-              : `Created ${formatRelativeTime(project.createdAt)}`}
-          </span>
+        <div className="mt-4 flex items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+          {isDeleting ? (
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              className="h-7 px-2.5 text-[11px]"
+              onClick={() => onDelete(project)}
+            >
+              <Trash2 className="h-3 w-3" aria-hidden="true" />
+              Retry Deletion
+            </Button>
+          ) : (
+            <span>
+              {project.publishedAt
+                ? `Deployed ${formatRelativeTime(project.publishedAt)}`
+                : `Created ${formatRelativeTime(project.createdAt)}`}
+            </span>
+          )}
           <span className="capitalize">{project.sourceType}</span>
         </div>
       </div>

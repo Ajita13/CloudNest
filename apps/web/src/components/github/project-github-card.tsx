@@ -27,6 +27,7 @@ export function ProjectGitHubCard({
   const [importOpen, setImportOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [toggling, setToggling] = useState(false);
+  const isDeleting = project.status === 'deleting';
 
   useEffect(() => {
     fetch('/api/github/status', { cache: 'no-store' })
@@ -42,7 +43,7 @@ export function ProjectGitHubCard({
       : '/api/webhooks/github';
 
   const handleToggleAutoDeploy = async () => {
-    if (!project.githubRepo) return;
+    if (!project.githubRepo || isDeleting) return;
     setToggling(true);
     try {
       const nextRepo = {
@@ -70,7 +71,7 @@ export function ProjectGitHubCard({
   };
 
   const handleSyncNow = async () => {
-    if (!project.githubRepo) return;
+    if (!project.githubRepo || isDeleting) return;
     setSyncing(true);
     try {
       const res = await fetch('/api/github/import', {
@@ -129,6 +130,7 @@ export function ProjectGitHubCard({
               type="button"
               variant="gradient"
               size="sm"
+              disabled={isDeleting}
               loading={syncing}
               onClick={() => void handleSyncNow()}
             >
@@ -136,7 +138,13 @@ export function ProjectGitHubCard({
               Sync &amp; Deploy
             </Button>
           ) : null}
-          <Button type="button" variant="glass" size="sm" onClick={() => setImportOpen(true)}>
+          <Button
+            type="button"
+            variant="glass"
+            size="sm"
+            disabled={isDeleting}
+            onClick={() => setImportOpen(true)}
+          >
             <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
             {project.githubRepo ? 'Change Repo' : 'Import from GitHub'}
           </Button>
@@ -168,7 +176,7 @@ export function ProjectGitHubCard({
               type="button"
               variant={project.githubRepo.autoDeploy ? 'secondary' : 'outline'}
               size="sm"
-              disabled={toggling}
+              disabled={toggling || isDeleting}
               onClick={() => void handleToggleAutoDeploy()}
             >
               {project.githubRepo.autoDeploy ? (
@@ -183,9 +191,11 @@ export function ProjectGitHubCard({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border bg-background/60 px-4 py-2.5">
-            <span className="flex items-center gap-2 text-muted-foreground">
-              <Webhook className="h-3.5 w-3.5 text-[#E5142B]" aria-hidden="true" />
-              GitHub Webhook URL: <code className="text-foreground">{webhookUrl}</code>
+            <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
+              <Webhook className="h-3.5 w-3.5 shrink-0 text-[#E5142B]" aria-hidden="true" />
+              <span className="min-w-0 break-all">
+                GitHub Webhook URL: <code className="break-all text-foreground">{webhookUrl}</code>
+              </span>
             </span>
             <Button
               type="button"

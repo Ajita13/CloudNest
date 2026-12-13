@@ -28,30 +28,53 @@ import { useToast } from '@/hooks/use-toast';
 import type { AiDeploymentDiagnosis } from '@/lib/ai/gemini-deploy-assistant';
 import { getFirebaseClientDb } from '@/lib/firebase/client';
 import type { EnrichedDeployment } from '@/lib/firebase/deployments';
-import type { DeploymentDoc } from '@/lib/schemas/firestore';
+import type { BuildJobState, DeploymentDoc } from '@/lib/schemas/firestore';
 import { formatBytes } from '@/lib/utils/format';
 import { cn } from '@/lib/utils/cn';
 
-const STEPS: Array<{ key: DeploymentDoc['status']; label: string }> = [
-  { key: 'queued', label: 'Queued' },
-  { key: 'building', label: 'Building & Optimizing' },
-  { key: 'uploading', label: 'Uploading Snapshot' },
-  { key: 'live', label: 'Live' },
+const STEPS: Array<{ key: BuildJobState; label: string }> = [
+  { key: 'QUEUED', label: 'QUEUED' },
+  { key: 'PROCESSING', label: 'PROCESSING' },
+  { key: 'BUILDING', label: 'BUILDING' },
+  { key: 'VALIDATING', label: 'VALIDATING' },
+  { key: 'DEPLOYING', label: 'DEPLOYING' },
+  { key: 'PUBLISHED', label: 'PUBLISHED' },
 ];
 
-function stepProgress(status: DeploymentDoc['status']): number {
-  if (status === 'queued') return 20;
-  if (status === 'building') return 52;
-  if (status === 'uploading') return 84;
-  if (status === 'live' || status === 'ready' || status === 'superseded') return 100;
+function resolveEffectiveJobState(
+  deployment: Pick<DeploymentDoc, 'status' | 'jobState'>,
+): BuildJobState {
+  if (deployment.jobState) return deployment.jobState;
+  if (deployment.status === 'queued') return 'QUEUED';
+  if (deployment.status === 'building') return 'BUILDING';
+  if (deployment.status === 'uploading') return 'DEPLOYING';
+  if (
+    deployment.status === 'live' ||
+    deployment.status === 'ready' ||
+    deployment.status === 'superseded'
+  ) {
+    return 'PUBLISHED';
+  }
+  if (deployment.status === 'cancelled') return 'CANCELLED';
+  return 'FAILED';
+}
+
+function stepProgress(jobState: BuildJobState): number {
+  if (jobState === 'QUEUED') return 14;
+  if (jobState === 'PROCESSING') return 30;
+  if (jobState === 'BUILDING') return 50;
+  if (jobState === 'VALIDATING') return 70;
+  if (jobState === 'DEPLOYING') return 88;
   return 100;
 }
 
-function stepOrder(status: DeploymentDoc['status']): number {
-  if (status === 'queued') return 0;
-  if (status === 'building') return 1;
-  if (status === 'uploading') return 2;
-  if (status === 'live' || status === 'ready' || status === 'superseded') return 3;
+function stepOrder(jobState: BuildJobState): number {
+  if (jobState === 'QUEUED') return 0;
+  if (jobState === 'PROCESSING') return 1;
+  if (jobState === 'BUILDING') return 2;
+  if (jobState === 'VALIDATING') return 3;
+  if (jobState === 'DEPLOYING') return 4;
+  if (jobState === 'PUBLISHED') return 5;
   return -1;
 }
 
@@ -70,6 +93,7 @@ export function LiveDeploymentMonitor({
   const [error, setError] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [redeploying, setRedeploying] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<{
@@ -247,6 +271,29 @@ export function LiveDeploymentMonitor({
     }
   };
 
+  const handleCancelDeploy = async () => {
+    if (!deployment) return;
+    setCancelling(true);
+    try {
+      const res = await fetch(`/api/deployments/${deployment.id}/cancel`, {
+        method: 'POST',
+      });
+      const data = (await res.json()) as {
+        deployment?: EnrichedDeployment;
+        error?: string;
+      };
+      if (!res.ok || !data.deployment) {
+        throw new Error(data.error ?? `Unable to cancel deployment (${res.status})`);
+      }
+      setDeployment(data.deployment);
+      toast.success('Deployment cancellation requested safely.');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Unable to cancel deployment.');
+    } finally {
+      setCancelling(false);
+    }
+  };
+
   const handleAnalyzeWithAi = async () => {
     if (!deployment) return;
     setAiLoading(true);
@@ -281,11 +328,21 @@ export function LiveDeploymentMonitor({
   }
 
   if (error || !deployment) {
-    return <ErrorState message={error ?? 'Deployment not found.'} />;
+    return (
+      <ErrorState
+        message={error ?? 'Deployment not found.'}
+        onRetry={() => window.location.reload()}
+      />
+    );
   }
 
-  const currentStep = stepOrder(deployment.status);
-  const progress = stepProgress(deployment.status);
+  const effectiveJobState = resolveEffectiveJobState(deployment);
+  const currentStep = stepOrder(effectiveJobState);
+  const progress = stepProgress(effectiveJobState);
+  const isInFlight =
+    deployment.status === 'queued' ||
+    deployment.status === 'building' ||
+    deployment.status === 'uploading';
 
   return (
     <div className="space-y-6">
@@ -307,13 +364,13 @@ export function LiveDeploymentMonitor({
               variant={
                 deployment.status === 'live' || deployment.status === 'ready'
                   ? 'success'
-                  : deployment.status === 'failed'
+                  : deployment.status === 'failed' || deployment.status === 'cancelled'
                     ? 'destructive'
                     : 'warning'
               }
               className="capitalize"
             >
-              {deployment.status}
+              {effectiveJobState}
             </Badge>
             {deployment.buildDurationMs !== null ? (
               <Badge variant="outline">
@@ -328,16 +385,29 @@ export function LiveDeploymentMonitor({
           </p>
         </div>
 
-        <Button
-          type="button"
-          variant="glass"
-          size="sm"
-          loading={redeploying}
-          onClick={() => void handleRetryDeploy()}
-        >
-          <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
-          Redeploy
-        </Button>
+        <div className="flex items-center gap-2">
+          {isInFlight ? (
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              loading={cancelling}
+              onClick={() => void handleCancelDeploy()}
+            >
+              Cancel Build
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            variant="glass"
+            size="sm"
+            loading={redeploying}
+            onClick={() => void handleRetryDeploy()}
+          >
+            <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
+            Redeploy
+          </Button>
+        </div>
       </div>
 
       {/* Animated Steps & Progress Bar */}
@@ -353,21 +423,19 @@ export function LiveDeploymentMonitor({
             transition={{ duration: 0.35 }}
             className={cn(
               'h-full rounded-full',
-              deployment.status === 'failed' ? 'bg-red-500' : 'brand-gradient',
+              effectiveJobState === 'FAILED' || effectiveJobState === 'CANCELLED'
+                ? 'bg-red-500'
+                : 'brand-gradient',
             )}
           />
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-4">
+        <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
           {STEPS.map((step, index) => {
-            const done = deployment.status !== 'failed' && currentStep > index;
-            const active =
-              deployment.status !== 'failed' &&
-              currentStep === index &&
-              deployment.status !== 'live';
-            const finalLive =
-              step.key === 'live' &&
-              (deployment.status === 'live' || deployment.status === 'ready');
+            const isHalted = effectiveJobState === 'FAILED' || effectiveJobState === 'CANCELLED';
+            const done = !isHalted && currentStep > index;
+            const active = !isHalted && currentStep === index && effectiveJobState !== 'PUBLISHED';
+            const finalLive = step.key === 'PUBLISHED' && effectiveJobState === 'PUBLISHED';
 
             return (
               <div

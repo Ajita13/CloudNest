@@ -13,6 +13,7 @@ export const builderBlockTypeSchema = z.enum([
   'image',
   'button',
   'section',
+  'app_portal',
 ]);
 
 export type BuilderBlockType = z.infer<typeof builderBlockTypeSchema>;

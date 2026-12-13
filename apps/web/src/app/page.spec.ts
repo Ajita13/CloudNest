@@ -18,6 +18,17 @@ import { extractValidatedZipEntries } from '@/lib/files/zip-extract';
 import { getAuthErrorMessage } from '@/lib/firebase/auth-errors';
 import { verifyFirebaseTokenInEdge } from '@/lib/firebase/edge-verify';
 import {
+  assertProjectNotDeleting,
+  deleteProjectRuntimeData,
+  executeSafeProjectDeletion,
+  type CleanupCollectionRef,
+  type CleanupDb,
+  type CleanupDocRef,
+  type CleanupDocSnapshot,
+  type CleanupQuerySnapshot,
+} from '@/lib/firebase/project-cleanup';
+import { aiProjectBlueprintSchema, SAFE_PUBLIC_SIGNUP_ROLES } from '@/lib/ai/blueprint-schema';
+import {
   activityLogDocSchema,
   apiKeyDocSchema,
   notificationDocSchema,
@@ -634,5 +645,830 @@ describe('CloudNest foundation, auth, projects & files contracts', () => {
     expect(blocked.allowed).toBe(false);
     expect(blocked.retryAfterSeconds).toBeGreaterThan(0);
     expect(checkRateLimit(key, cfg, 1_000_000 + 3_600_005).allowed).toBe(true);
+  });
+
+  it('updates navbar props in visual builder store, preserves them on reload, and compiles them into HTML', () => {
+    const store = useBuilderStore.getState();
+    store.initDocument('proj_nav_test', 'Sample Portfolio', null);
+
+    const navbar = useBuilderStore.getState().document.pages[0]!.blocks[0]!;
+    expect(navbar.type).toBe('navbar');
+    expect(navbar.props.brand).toBe('Sample Portfolio');
+
+    useBuilderStore.getState().updateBlockProps(navbar.id, {
+      brand: 'Studio Horizon',
+      ctaLabel: 'Book a Call',
+      ctaHref: '#contact',
+    });
+
+    const updatedState = useBuilderStore.getState();
+    expect(updatedState.isDirty).toBe(true);
+    const updatedNavbar = updatedState.document.pages[0]!.blocks[0]!;
+    expect(updatedNavbar.props.brand).toBe('Studio Horizon');
+    expect(updatedNavbar.props.ctaLabel).toBe('Book a Call');
+    expect(updatedNavbar.props.ctaHref).toBe('#contact');
+
+    const snapshot = structuredClone(updatedState.document);
+    useBuilderStore.getState().initDocument('proj_nav_test', 'Sample Portfolio', snapshot);
+    const reloadedNavbar = useBuilderStore.getState().document.pages[0]!.blocks[0]!;
+    expect(reloadedNavbar.props.brand).toBe('Studio Horizon');
+    expect(reloadedNavbar.props.ctaLabel).toBe('Book a Call');
+
+    const files = compileBuilderToFiles(snapshot);
+    const indexHtml = files.find((f) => f.relativePath === 'index.html')?.content ?? '';
+    expect(indexHtml).toContain('<a class="cn-brand" href="index.html">Studio Horizon</a>');
+    expect(indexHtml).toContain('<a class="cn-btn cn-btn-primary" href="#contact">Book a Call</a>');
+    expect(indexHtml).not.toContain('>Sample Portfolio</a>');
+    expect(indexHtml).not.toContain('>Get Started</a>');
+  });
+
+  it('supports Technical Skills cards CRUD, black/white/red theme, persistence, and HTML/CSS export', () => {
+    const store = useBuilderStore.getState();
+    store.initDocument('proj_skills_test', 'Tech Portfolio', null);
+
+    const initialDoc = useBuilderStore.getState().document;
+    expect(initialDoc.theme.primaryColor).toBe('#E5142B');
+    expect(initialDoc.theme.backgroundColor).toBe('#0B0B0E');
+    expect(initialDoc.theme.surfaceColor).toBe('#101014');
+    expect(initialDoc.theme.textColor).toBe('#FFFFFF');
+
+    const featuresBlock = initialDoc.pages[0]!.blocks.find((b) => b.type === 'features')!;
+    expect(featuresBlock).toBeDefined();
+    expect(featuresBlock.props.heading).toBe('Technical Skills');
+
+    const defaultItems = featuresBlock.props.items as Array<{
+      title: string;
+      icon: string;
+    }>;
+    expect(defaultItems.map((i) => i.title)).toEqual([
+      'Python',
+      'Java',
+      'C',
+      'HTML',
+      'CSS',
+      'JavaScript',
+      'Linux',
+      'Power BI',
+      'Cloud Computing',
+    ]);
+
+    // Add, edit, and delete individual skill cards while preserving Hero/Navbar
+    const editedItems = [
+      ...defaultItems.filter((i) => i.title !== 'C'),
+      { title: 'Docker', icon: 'none', description: 'Containers' },
+    ].map((i) => (i.title === 'Python' ? { ...i, title: 'Python 3', icon: 'code' } : i));
+
+    useBuilderStore.getState().updateBlockProps(featuresBlock.id, {
+      heading: 'Technical Skills',
+      items: editedItems,
+    });
+
+    const heroBlock = initialDoc.pages[0]!.blocks.find((b) => b.type === 'hero')!;
+    useBuilderStore.getState().updateBlockProps(heroBlock.id, {
+      headline: 'Cloud & Data Engineer',
+    });
+
+    const snapshot = structuredClone(useBuilderStore.getState().document);
+    useBuilderStore.getState().initDocument('proj_skills_test', 'Tech Portfolio', snapshot);
+
+    const reloadedFeatures = useBuilderStore
+      .getState()
+      .document.pages[0]!.blocks.find((b) => b.type === 'features')!;
+    const reloadedHero = useBuilderStore
+      .getState()
+      .document.pages[0]!.blocks.find((b) => b.type === 'hero')!;
+    expect(reloadedHero.props.headline).toBe('Cloud & Data Engineer');
+    expect(
+      (reloadedFeatures.props.items as Array<{ title: string }>).map((i) => i.title),
+    ).toContain('Docker');
+    expect(
+      (reloadedFeatures.props.items as Array<{ title: string }>).map((i) => i.title),
+    ).not.toContain('C');
+
+    const files = compileBuilderToFiles(snapshot);
+    const stylesCss = files.find((f) => f.relativePath === 'styles.css')?.content ?? '';
+    const indexHtml = files.find((f) => f.relativePath === 'index.html')?.content ?? '';
+
+    expect(stylesCss).toContain('.cn-skills-grid');
+    expect(stylesCss).toContain('.cn-skill-card');
+    expect(stylesCss).toContain('#E5142B');
+    expect(indexHtml).toContain('Technical Skills');
+    expect(indexHtml).toContain('Python 3');
+    expect(indexHtml).toContain('Cloud Computing');
+    expect(indexHtml).toContain('Docker');
+    expect(indexHtml).toContain('<svg ');
+  });
+
+  it('validates multi-category AI project blueprints and blocks privilege escalation', () => {
+    const portfolioBp = aiProjectBlueprintSchema.safeParse({
+      title: 'Portfolio Website',
+      summary: 'Editorial software engineer showcase with contact inquiry capture.',
+      archetype: 'editorial_showcase',
+      auth: { enabled: false, publicSignupRole: null, roles: [] },
+      collections: [
+        {
+          name: 'inquiries',
+          label: 'Inquiries',
+          fields: [
+            { name: 'senderName', type: 'string', required: true },
+            { name: 'email', type: 'email', required: true },
+            { name: 'message', type: 'text', required: true },
+          ],
+          readPolicy: 'authenticated',
+          createRoles: ['public'],
+        },
+      ],
+      pages: [{ id: 'home', title: 'Home', path: '/', primaryCollections: [] }],
+      theme: { mode: 'dark' },
+      features: ['Project showcase', 'Contact form'],
+    });
+    expect(portfolioBp.success).toBe(true);
+
+    const ecommerceBp = aiProjectBlueprintSchema.safeParse({
+      title: 'Modern E-Commerce Store',
+      summary: 'Online catalog, cart, and customer order tracking.',
+      archetype: 'storefront_checkout',
+      auth: {
+        enabled: true,
+        publicSignupRole: 'customer',
+        roles: [
+          { name: 'customer', label: 'Customer', isPrivileged: false },
+          { name: 'admin', label: 'Store Admin', isPrivileged: true },
+        ],
+      },
+      collections: [
+        {
+          name: 'products',
+          label: 'Products',
+          fields: [
+            { name: 'title', type: 'string', required: true },
+            { name: 'price', type: 'number', required: true },
+          ],
+          readPolicy: 'public',
+          createRoles: ['admin'],
+          updateRoles: ['admin'],
+          deleteRoles: ['admin'],
+        },
+        {
+          name: 'orders',
+          label: 'Orders',
+          fields: [
+            { name: 'total', type: 'number', required: true },
+            { name: 'status', type: 'enum', enumValues: ['pending', 'paid', 'shipped'] },
+          ],
+          readPolicy: 'ownerOnly',
+          readRoles: ['admin'],
+          createRoles: ['customer'],
+          updateRoles: ['admin'],
+        },
+      ],
+      pages: [
+        { id: 'shop', title: 'Shop', path: '/', primaryCollections: ['products'] },
+        { id: 'orders', title: 'My Orders', path: '/orders', primaryCollections: ['orders'] },
+      ],
+      theme: { mode: 'light' },
+      features: ['Catalog filters', 'Cart & checkout'],
+    });
+    expect(ecommerceBp.success).toBe(true);
+
+    const hospitalBp = aiProjectBlueprintSchema.safeParse({
+      title: 'Hospital Management System',
+      summary: 'Multi-role clinical management for patients, doctors, and reception admins.',
+      archetype: 'management_workspace',
+      auth: {
+        enabled: true,
+        publicSignupRole: 'patient',
+        roles: [
+          { name: 'patient', label: 'Patient', isPrivileged: false },
+          { name: 'doctor', label: 'Doctor', isPrivileged: true },
+          { name: 'admin', label: 'Hospital Admin', isPrivileged: true },
+        ],
+      },
+      collections: [
+        {
+          name: 'patients',
+          label: 'Patients',
+          fields: [
+            { name: 'fullName', type: 'string', required: true },
+            { name: 'diagnosis', type: 'text', required: false },
+          ],
+          readPolicy: 'roles',
+          readRoles: ['doctor', 'admin'],
+          createRoles: ['doctor', 'admin'],
+          updateRoles: ['doctor', 'admin'],
+          deleteRoles: ['admin'],
+        },
+        {
+          name: 'appointments',
+          label: 'Appointments',
+          fields: [{ name: 'reason', type: 'string', required: true }],
+          readPolicy: 'ownerOnly',
+          readRoles: ['doctor', 'admin'],
+          createRoles: ['patient', 'admin'],
+          allowOwnerUpdate: true,
+        },
+      ],
+      pages: [{ id: 'dash', title: 'Workspace', path: '/', primaryCollections: ['appointments'] }],
+      theme: { mode: 'dark' },
+      features: ['Role-based access', 'Appointments & triage'],
+    });
+    expect(hospitalBp.success).toBe(true);
+
+    // Reject privilege escalation: publicSignupRole cannot be admin/doctor/privileged
+    const adminSignupAttempt = aiProjectBlueprintSchema.safeParse({
+      title: 'Unsafe Store',
+      summary: 'Attempt to allow public admin signup.',
+      archetype: 'storefront_checkout',
+      auth: {
+        enabled: true,
+        publicSignupRole: 'admin',
+        roles: [{ name: 'admin', label: 'Admin', isPrivileged: true }],
+      },
+      collections: [],
+      pages: [{ id: 'home', title: 'Home', path: '/', primaryCollections: [] }],
+      theme: { mode: 'dark' },
+      features: ['Shop'],
+    });
+    expect(adminSignupAttempt.success).toBe(false);
+
+    // Reject reserved metadata field overwrite or public update/delete
+    const reservedFieldAttempt = aiProjectBlueprintSchema.safeParse({
+      title: 'Bad Schema',
+      summary: 'Declares reserved ownerId field.',
+      archetype: 'custom_app',
+      auth: { enabled: false, publicSignupRole: null, roles: [] },
+      collections: [
+        {
+          name: 'tasks',
+          label: 'Tasks',
+          fields: [{ name: 'ownerId', type: 'string', required: true }],
+          readPolicy: 'public',
+          updateRoles: ['public'],
+        },
+      ],
+      pages: [{ id: 'home', title: 'Home', path: '/', primaryCollections: ['tasks'] }],
+      theme: { mode: 'dark' },
+      features: ['Tasks'],
+    });
+    expect(reservedFieldAttempt.success).toBe(false);
+  });
+
+  it('maintains backward compatibility for legacy projects and verifies effective app_runtime Firestore rules', () => {
+    const legacyNow = new Date().toISOString();
+    const legacyParsed = projectDocSchema.parse({
+      id: 'proj_legacy_1',
+      ownerId: 'uid_owner_1',
+      name: 'Legacy Static Site',
+      slug: 'legacy-site',
+      description: '',
+      sourceType: 'template',
+      framework: 'static',
+      templateId: 'nebula-saas',
+      githubRepo: null,
+      builderState: null,
+      activeDeploymentId: null,
+      latestDeploymentId: null,
+      status: 'draft',
+      liveUrl: '/s/legacy-site',
+      thumbnailUrl: null,
+      totalBytes: 0,
+      createdAt: legacyNow,
+      updatedAt: legacyNow,
+      publishedAt: null,
+    });
+    expect(legacyParsed.aiBlueprint).toBeNull();
+    expect(legacyParsed.deletingStartedAt).toBeNull();
+
+    const aiCreateParsed = createProjectInputSchema.safeParse({
+      name: 'Hospital App',
+      slug: 'hospital-app',
+      sourceType: 'ai',
+    });
+    expect(aiCreateParsed.success).toBe(true);
+
+    const firestoreRules = readFileSync(resolvePath(process.cwd(), 'firestore.rules'), 'utf8');
+    // Verify no broad root wildcard rule grants read/write over app_runtime, and app_runtime denies all client access
+    expect(firestoreRules).not.toMatch(/match\s+\/\{document=\*\*\}/);
+    expect(firestoreRules).not.toMatch(/allow\s+read,\s*write:\s*if\s+true/);
+    const wildcardMatches = firestoreRules.match(/match\s+\/\{[a-zA-Z0-9_]+=\*\*\}/g) ?? [];
+    expect(wildcardMatches).toEqual(['match /{allPaths=**}']);
+    expect(firestoreRules).toMatch(
+      /match \/app_runtime\/\{projectId\}\s*\{\s*allow read, write: if false;\s*match \/\{allPaths=\*\*\}\s*\{\s*allow read, write: if false;/,
+    );
+  });
+
+  it('safely executes project deletion, preserves deleting state on runtime cleanup failure, and retries idempotently', async () => {
+    const store = new Map<string, Record<string, unknown>>();
+    store.set('projects/proj_1', {
+      id: 'proj_1',
+      ownerId: 'uid_1',
+      slug: 'hospital-a',
+      status: 'live',
+      activeDeploymentId: 'dep_1',
+      totalBytes: 2048,
+    });
+    store.set('projects/proj_2', {
+      id: 'proj_2',
+      ownerId: 'uid_1',
+      slug: 'portfolio-b',
+      status: 'live',
+      activeDeploymentId: 'dep_2',
+      totalBytes: 1024,
+    });
+    store.set('slugs/hospital-a', { projectId: 'proj_1', ownerId: 'uid_1' });
+    store.set('users/uid_1', { uid: 'uid_1', storageUsed: 3072 });
+    store.set('domains/hospital-a.cloudnest.app', { projectId: 'proj_1', ownerId: 'uid_1' });
+    store.set('deployments/dep_1', { projectId: 'proj_1', ownerId: 'uid_1' });
+    store.set('projects/proj_1/files/f1', { projectId: 'proj_1', ownerId: 'uid_1' });
+    store.set('projects/proj_1/env/e1', { key: 'API_KEY' });
+    store.set('analytics/a1', { projectId: 'proj_1', ownerId: 'uid_1' });
+    store.set('app_runtime/proj_1/users/u1', { email: 'patient@example.com', role: 'patient' });
+    store.set('app_runtime/proj_1/collections/patients/records/r1', { fullName: 'Jane Doe' });
+
+    const makeDocRef = (path: string): CleanupDocRef => {
+      const id = path.split('/').pop() ?? path;
+      const ref: CleanupDocRef = {
+        id,
+        path,
+        get: async (): Promise<CleanupDocSnapshot> => ({
+          id,
+          exists: store.has(path),
+          ref,
+          data: () => store.get(path),
+        }),
+        set: async (data, opts) => {
+          const prev = opts?.merge ? (store.get(path) ?? {}) : {};
+          store.set(path, { ...prev, ...data });
+        },
+        delete: async () => {
+          store.delete(path);
+        },
+        collection: (sub: string) => makeCollectionRef(`${path}/${sub}`),
+        listCollections: async () => {
+          const childNames = new Set<string>();
+          const prefix = `${path}/`;
+          for (const key of store.keys()) {
+            if (key.startsWith(prefix)) {
+              const nextSeg = key.slice(prefix.length).split('/')[0];
+              if (nextSeg) childNames.add(nextSeg);
+            }
+          }
+          return Array.from(childNames).map((name) => makeCollectionRef(`${path}/${name}`));
+        },
+      };
+      return ref;
+    };
+
+    const makeCollectionRef = (colPath: string): CleanupCollectionRef => {
+      const readAll = async (): Promise<CleanupQuerySnapshot> => {
+        const prefix = `${colPath}/`;
+        const docs: CleanupDocSnapshot[] = [];
+        for (const [key, val] of store.entries()) {
+          if (key.startsWith(prefix) && !key.slice(prefix.length).includes('/')) {
+            const ref = makeDocRef(key);
+            docs.push({ id: ref.id, exists: true, ref, data: () => val });
+          }
+        }
+        return { size: docs.length, docs };
+      };
+      return {
+        doc: (id: string) => makeDocRef(`${colPath}/${id}`),
+        where: (field: string, op: '==' | '!=', value: unknown) => ({
+          get: async () => {
+            const all = await readAll();
+            const filtered = all.docs.filter((d) =>
+              op === '==' ? d.data()?.[field] === value : d.data()?.[field] !== value,
+            );
+            return { size: filtered.length, docs: filtered };
+          },
+        }),
+        get: readAll,
+        listDocuments: async () => {
+          const prefix = `${colPath}/`;
+          const docIds = new Set<string>();
+          for (const key of store.keys()) {
+            if (key.startsWith(prefix)) {
+              const id = key.slice(prefix.length).split('/')[0];
+              if (id) docIds.add(id);
+            }
+          }
+          return Array.from(docIds).map((id) => makeDocRef(`${colPath}/${id}`));
+        },
+      };
+    };
+
+    let shouldFailRuntime = true;
+    const deletedStoragePrefixes: string[] = [];
+
+    const mockDb: CleanupDb = {
+      collection: (name: string) => makeCollectionRef(name),
+      batch: () => {
+        const ops: Array<() => Promise<unknown>> = [];
+        return {
+          set: (ref, data, opts) => {
+            ops.push(() => ref.set(data, opts));
+          },
+          delete: (ref) => {
+            ops.push(() => ref.delete());
+          },
+          commit: async () => {
+            for (const op of ops) {
+              await op();
+            }
+          },
+        };
+      },
+      recursiveDelete: async (ref) => {
+        if (shouldFailRuntime) {
+          throw new Error('Simulated Firestore recursiveDelete timeout');
+        }
+        const rootPath = ref.path ?? `app_runtime/${ref.id}`;
+        for (const key of Array.from(store.keys())) {
+          if (key === rootPath || key.startsWith(`${rootPath}/`)) {
+            store.delete(key);
+          }
+        }
+      },
+    };
+
+    // Attempt 1: recursive runtime cleanup fails -> project marked deleting, slug removed, project kept for retry
+    await expect(
+      executeSafeProjectDeletion({
+        db: mockDb,
+        bucket: {
+          deleteFiles: async ({ prefix }) => {
+            deletedStoragePrefixes.push(prefix);
+          },
+        },
+        projectId: 'proj_1',
+        uid: 'uid_1',
+        slug: 'hospital-a',
+      }),
+    ).rejects.toThrow(/Simulated Firestore recursiveDelete timeout/);
+
+    expect(store.has('slugs/hospital-a')).toBe(false);
+    expect(store.has('projects/proj_1')).toBe(true);
+    expect(store.get('projects/proj_1')?.status).toBe('deleting');
+    expect(store.get('projects/proj_1')?.activeDeploymentId).toBeNull();
+    expect(typeof store.get('projects/proj_1')?.deletingStartedAt).toBe('string');
+    expect(deletedStoragePrefixes).toEqual([]);
+
+    // Attempt 2: transient fault clears -> retry finishes idempotently
+    shouldFailRuntime = false;
+    await executeSafeProjectDeletion({
+      db: mockDb,
+      bucket: {
+        deleteFiles: async ({ prefix }) => {
+          deletedStoragePrefixes.push(prefix);
+        },
+      },
+      projectId: 'proj_1',
+      uid: 'uid_1',
+      slug: 'hospital-a',
+      alreadyDeletingStartedAt: String(store.get('projects/proj_1')?.deletingStartedAt),
+    });
+
+    expect(store.has('projects/proj_1')).toBe(false);
+    expect(store.has('app_runtime/proj_1/users/u1')).toBe(false);
+    expect(store.has('app_runtime/proj_1/collections/patients/records/r1')).toBe(false);
+    expect(store.has('domains/hospital-a.cloudnest.app')).toBe(false);
+    expect(store.has('deployments/dep_1')).toBe(false);
+    expect(store.has('projects/proj_1/files/f1')).toBe(false);
+    expect(store.has('projects/proj_1/env/e1')).toBe(false);
+    expect(store.has('analytics/a1')).toBe(false);
+    expect(deletedStoragePrefixes).toEqual(['users/uid_1/projects/proj_1/', 'sites/hospital-a/']);
+    expect(store.get('users/uid_1')?.storageUsed).toBe(1024);
+
+    // Recursive fallback traversal (no recursiveDelete) is also idempotent on empty runtime
+    const dbWithoutRecursive: CleanupDb = {
+      collection: mockDb.collection,
+      batch: mockDb.batch,
+    };
+    store.set('app_runtime/proj_empty/collections/items/records/i1', { name: 'Stale' });
+    await deleteProjectRuntimeData(dbWithoutRecursive, 'proj_empty');
+    expect(store.has('app_runtime/proj_empty/collections/items/records/i1')).toBe(false);
+    await expect(
+      deleteProjectRuntimeData(dbWithoutRecursive, 'proj_empty'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('strictly validates seedRecords against declared fields and rejects invalid or Firestore-unsafe values', () => {
+    const buildCollectionBp = (seedRecords: Array<Record<string, unknown>>) =>
+      aiProjectBlueprintSchema.safeParse({
+        title: 'Storefront Test',
+        summary: 'Product catalog with typed seed validation.',
+        archetype: 'storefront_checkout',
+        auth: {
+          enabled: true,
+          publicSignupRole: 'customer',
+          roles: [
+            { name: 'customer', label: 'Customer', isPrivileged: false },
+            { name: 'admin', label: 'Admin', isPrivileged: true },
+          ],
+        },
+        collections: [
+          {
+            name: 'products',
+            label: 'Products',
+            fields: [
+              { name: 'title', type: 'string', required: true, maxLength: 20 },
+              { name: 'price', type: 'number', required: true },
+              { name: 'inStock', type: 'boolean', required: true },
+              { name: 'tier', type: 'enum', enumValues: ['standard', 'pro'], required: true },
+              { name: 'supportEmail', type: 'email', required: false },
+              { name: 'docsUrl', type: 'url', required: false },
+              { name: 'releaseDate', type: 'date', required: false },
+            ],
+            readPolicy: 'public',
+            createRoles: ['admin'],
+            seedRecords,
+          },
+        ],
+        pages: [{ id: 'home', title: 'Shop', path: '/', primaryCollections: ['products'] }],
+        theme: { mode: 'dark' },
+        features: ['Catalog'],
+      });
+
+    expect(
+      buildCollectionBp([
+        {
+          title: 'Cloud Router',
+          price: 49.99,
+          inStock: true,
+          tier: 'pro',
+          supportEmail: 'help@example.com',
+          docsUrl: 'https://example.com/docs',
+          releaseDate: '2026-12-01',
+        },
+      ]).success,
+    ).toBe(true);
+
+    // Reject undeclared field
+    expect(
+      buildCollectionBp([
+        { title: 'Cloud Router', price: 49, inStock: true, tier: 'pro', extraSecret: 'bad' },
+      ]).success,
+    ).toBe(false);
+
+    // Reject reserved fields
+    for (const reserved of ['id', 'ownerId', 'createdAt', 'updatedAt']) {
+      expect(
+        buildCollectionBp([
+          { title: 'Cloud Router', price: 49, inStock: true, tier: 'pro', [reserved]: 'hacked' },
+        ]).success,
+      ).toBe(false);
+    }
+
+    // Reject missing required field
+    expect(buildCollectionBp([{ title: 'Cloud Router', price: 49, inStock: true }]).success).toBe(
+      false,
+    );
+
+    // Reject wrong types, NaN, Infinity, undefined, null, nested objects, arrays, maxLength, bad enum
+    expect(
+      buildCollectionBp([{ title: 'Cloud Router', price: '49', inStock: true, tier: 'pro' }])
+        .success,
+    ).toBe(false);
+    expect(
+      buildCollectionBp([{ title: 'Cloud Router', price: Number.NaN, inStock: true, tier: 'pro' }])
+        .success,
+    ).toBe(false);
+    expect(
+      buildCollectionBp([
+        { title: 'Cloud Router', price: Number.POSITIVE_INFINITY, inStock: true, tier: 'pro' },
+      ]).success,
+    ).toBe(false);
+    expect(
+      buildCollectionBp([
+        {
+          title: 'Cloud Router',
+          price: 49,
+          inStock: true,
+          tier: 'pro',
+          supportEmail: undefined,
+        },
+      ]).success,
+    ).toBe(false);
+    expect(
+      buildCollectionBp([
+        {
+          title: 'Cloud Router',
+          price: 49,
+          inStock: true,
+          tier: 'pro',
+          supportEmail: null,
+        },
+      ]).success,
+    ).toBe(false);
+    expect(
+      buildCollectionBp([
+        {
+          title: 'Cloud Router',
+          price: 49,
+          inStock: true,
+          tier: 'pro',
+          supportEmail: { nested: 'obj' },
+        },
+      ]).success,
+    ).toBe(false);
+    expect(
+      buildCollectionBp([
+        {
+          title: 'Cloud Router',
+          price: 49,
+          inStock: true,
+          tier: 'pro',
+          supportEmail: ['arr'],
+        },
+      ]).success,
+    ).toBe(false);
+    expect(
+      buildCollectionBp([
+        {
+          title: 'This Title Definitely Exceeds Twenty Chars',
+          price: 49,
+          inStock: true,
+          tier: 'pro',
+        },
+      ]).success,
+    ).toBe(false);
+    expect(
+      buildCollectionBp([{ title: 'Cloud Router', price: 49, inStock: true, tier: 'enterprise' }])
+        .success,
+    ).toBe(false);
+  });
+
+  it('enforces safe publicSignupRole allowlist against custom privileged role names while keeping protected roles valid', () => {
+    expect(SAFE_PUBLIC_SIGNUP_ROLES.has('customer')).toBe(true);
+    expect(SAFE_PUBLIC_SIGNUP_ROLES.has('patient')).toBe(true);
+    expect(SAFE_PUBLIC_SIGNUP_ROLES.has('student')).toBe(true);
+
+    // Custom privileged-looking names fail even if flagged isPrivileged: false
+    for (const customRole of ['principal', 'billing_officer', 'dean', 'ceo', 'super_moderator']) {
+      const attempt = aiProjectBlueprintSchema.safeParse({
+        title: 'College Portal',
+        summary: 'Portal testing custom role escalation block.',
+        archetype: 'management_workspace',
+        auth: {
+          enabled: true,
+          publicSignupRole: customRole,
+          roles: [{ name: customRole, label: customRole, isPrivileged: false }],
+        },
+        collections: [],
+        pages: [{ id: 'home', title: 'Home', path: '/', primaryCollections: [] }],
+        theme: { mode: 'dark' },
+        features: ['Portal'],
+      });
+      expect(attempt.success).toBe(false);
+    }
+
+    // Legitimate protected roles remain valid when paired with a safe publicSignupRole
+    const validProtected = aiProjectBlueprintSchema.safeParse({
+      title: 'College Portal',
+      summary: 'Allows student public signup while keeping principal and faculty protected.',
+      archetype: 'lms_classroom',
+      auth: {
+        enabled: true,
+        publicSignupRole: 'student',
+        roles: [
+          { name: 'student', label: 'Student', isPrivileged: false },
+          { name: 'faculty', label: 'Faculty', isPrivileged: true },
+          { name: 'principal', label: 'Principal', isPrivileged: true },
+        ],
+      },
+      collections: [
+        {
+          name: 'notices',
+          label: 'Notices',
+          fields: [{ name: 'title', type: 'string', required: true }],
+          readPolicy: 'authenticated',
+          createRoles: ['faculty', 'principal'],
+          updateRoles: ['principal'],
+          deleteRoles: ['principal'],
+        },
+      ],
+      pages: [{ id: 'home', title: 'Portal', path: '/', primaryCollections: ['notices'] }],
+      theme: { mode: 'dark' },
+      features: ['Student login', 'Protected principal controls'],
+    });
+    expect(validProtected.success).toBe(true);
+  });
+
+  it('rejects protocol-relative URLs while allowing http(s) and root-relative paths in seedRecords', () => {
+    const buildUrlSeedBp = (websiteUrl: string) =>
+      aiProjectBlueprintSchema.safeParse({
+        title: 'Storefront Directory',
+        summary: 'Validates URL seed fields safely.',
+        archetype: 'storefront_checkout',
+        auth: {
+          enabled: false,
+          roles: [{ name: 'customer', label: 'Customer', isPrivileged: false }],
+        },
+        collections: [
+          {
+            name: 'vendors',
+            label: 'Vendors',
+            fields: [{ name: 'websiteUrl', type: 'url', required: true }],
+            readPolicy: 'public',
+            seedRecords: [{ websiteUrl }],
+          },
+        ],
+        pages: [{ id: 'home', title: 'Home', path: '/', primaryCollections: ['vendors'] }],
+        theme: { mode: 'light' },
+        features: ['Vendor directory'],
+      });
+
+    for (const allowed of [
+      'https://cdn.example.com/logo.png',
+      'http://localhost:3000/img.png',
+      '/assets/logo.png',
+      '/shop',
+      '/',
+    ]) {
+      expect(buildUrlSeedBp(allowed).success).toBe(true);
+    }
+
+    for (const blocked of [
+      '//evil.example.com',
+      '//cdn.evil.test/payload.js',
+      '///evil.com',
+      ' //evil.example.com',
+      'javascript:alert(1)',
+    ]) {
+      expect(buildUrlSeedBp(blocked).success).toBe(false);
+    }
+  });
+
+  it('normalizes whitespace and case for publicSignupRole checks', () => {
+    const buildSignupBp = (publicSignupRole: string, normalizedRoleName: string) =>
+      aiProjectBlueprintSchema.safeParse({
+        title: 'Clinic App',
+        summary: 'Tests publicSignupRole normalization and privilege enforcement.',
+        archetype: 'management_workspace',
+        auth: {
+          enabled: true,
+          publicSignupRole,
+          roles: [{ name: normalizedRoleName, label: normalizedRoleName, isPrivileged: false }],
+        },
+        collections: [],
+        pages: [{ id: 'home', title: 'Home', path: '/', primaryCollections: [] }],
+        theme: { mode: 'dark' },
+        features: ['Portal'],
+      });
+
+    expect(buildSignupBp(' ADMIN ', 'admin').success).toBe(false);
+    expect(buildSignupBp('  Principal  ', 'principal').success).toBe(false);
+    expect(buildSignupBp('Billing_Officer', 'billing_officer').success).toBe(false);
+
+    for (const [rawRole, expected] of [
+      [' Patient ', 'patient'],
+      ['  Customer  ', 'customer'],
+      ['  student ', 'student'],
+    ] as const) {
+      const parsed = buildSignupBp(rawRole, expected);
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.auth.publicSignupRole).toBe(expected);
+      }
+    }
+  });
+
+  it('guards deleting projects with HTTP 409 Conflict while permitting non-deleting states', () => {
+    class TestConflictError extends Error {
+      readonly status: number;
+      constructor(message: string, status: number) {
+        super(message);
+        this.status = status;
+      }
+    }
+
+    expect(() =>
+      assertProjectNotDeleting(
+        'draft',
+        'updated',
+        (msg, status) => new TestConflictError(msg, status),
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertProjectNotDeleting(
+        'live',
+        'deployed',
+        (msg, status) => new TestConflictError(msg, status),
+      ),
+    ).not.toThrow();
+
+    for (const action of ['updated', 'duplicated', 'deployed']) {
+      try {
+        assertProjectNotDeleting(
+          'deleting',
+          action,
+          (msg, status) => new TestConflictError(msg, status),
+        );
+        throw new Error('Expected assertProjectNotDeleting to throw 409');
+      } catch (err) {
+        expect(err).toBeInstanceOf(TestConflictError);
+        expect((err as TestConflictError).status).toBe(409);
+      }
+    }
   });
 });

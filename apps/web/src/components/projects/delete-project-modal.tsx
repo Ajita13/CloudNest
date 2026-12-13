@@ -35,6 +35,7 @@ export function DeleteProjectModal({ project, onOpenChange, onDeleted }: DeleteP
   if (!project) return null;
 
   const matches = confirmText.trim() === project.name;
+  const isRetrying = project.status === 'deleting';
 
   const handleDelete = async () => {
     if (!matches) return;
@@ -65,10 +66,13 @@ export function DeleteProjectModal({ project, onOpenChange, onDeleted }: DeleteP
           <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-2xl bg-red-500/15 text-red-400">
             <AlertTriangle className="h-5 w-5" aria-hidden="true" />
           </div>
-          <ModalTitle>Delete &ldquo;{project.name}&rdquo;?</ModalTitle>
+          <ModalTitle>
+            {isRetrying ? `Retry deleting “${project.name}”?` : `Delete “${project.name}”?`}
+          </ModalTitle>
           <ModalDescription>
-            This permanently removes the site, releases <code>/s/{project.slug}</code>, and deletes
-            its deployment records.
+            {isRetrying
+              ? `A previous deletion attempt for /s/${project.slug} left cleanup pending. Confirm below to retry removing runtime data and finishing deletion.`
+              : `This permanently removes the site, releases /s/${project.slug}, and deletes its deployment records.`}
           </ModalDescription>
         </ModalHeader>
 
@@ -93,7 +97,7 @@ export function DeleteProjectModal({ project, onOpenChange, onDeleted }: DeleteP
             onClick={() => void handleDelete()}
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />
-            Delete Project
+            {isRetrying ? 'Retry Deletion' : 'Delete Project'}
           </Button>
         </ModalFooter>
       </ModalContent>

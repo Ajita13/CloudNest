@@ -32,7 +32,7 @@ export function DashboardShell({
       </div>
 
       <CommandPalette />
-      <AppearanceSync initialAccent={user.accentColor ?? 'blue'} />
+      <AppearanceSync initialAccent={user.accentColor ?? 'rose'} />
       <OnboardingTourModal user={user} />
     </div>
   );

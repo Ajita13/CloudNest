@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { aiProjectBlueprintSchema } from '@/lib/ai/blueprint-schema';
 import { builderDocumentSchema } from '@/lib/builder/types';
 
 /** Normalized ISO timestamp or epoch string accepted at API boundaries. */
@@ -53,9 +54,23 @@ export const userDocSchema = z.object({
 
 export type UserDoc = z.infer<typeof userDocSchema>;
 
-export const projectSourceTypeSchema = z.enum(['template', 'blank', 'builder', 'zip', 'github']);
+export const projectSourceTypeSchema = z.enum([
+  'template',
+  'blank',
+  'builder',
+  'zip',
+  'github',
+  'ai',
+]);
 export const projectFrameworkSchema = z.enum(['static', 'react', 'next-export', 'vite']);
-export const projectStatusSchema = z.enum(['draft', 'building', 'live', 'failed', 'paused']);
+export const projectStatusSchema = z.enum([
+  'draft',
+  'building',
+  'live',
+  'failed',
+  'paused',
+  'deleting',
+]);
 
 export const githubRepoConfigSchema = z.object({
   owner: z.string().min(1),
@@ -79,12 +94,17 @@ export const projectDocSchema = z.object({
   templateId: z.string().nullable(),
   githubRepo: githubRepoConfigSchema.nullable(),
   builderState: builderStateSchema.nullable(),
+  aiBlueprint: aiProjectBlueprintSchema.nullable().default(null),
+  websiteBlueprint: z.record(z.string(), z.unknown()).nullable().optional(),
+  appArchitecture: z.record(z.string(), z.unknown()).nullable().optional(),
+  verificationReport: z.record(z.string(), z.unknown()).nullable().optional(),
   activeDeploymentId: z.string().nullable(),
   latestDeploymentId: z.string().nullable(),
   status: projectStatusSchema,
   liveUrl: z.string().min(1),
   thumbnailUrl: z.string().url().nullable(),
   totalBytes: z.number().int().nonnegative().default(0),
+  deletingStartedAt: isoDateSchema.nullable().optional().default(null),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
   publishedAt: isoDateSchema.nullable(),
@@ -108,7 +128,26 @@ export const deploymentStatusSchema = z.enum([
   'ready',
   'failed',
   'superseded',
+  'cancelled',
 ]);
+
+export const buildJobStateSchema = z.enum([
+  'QUEUED',
+  'PROCESSING',
+  'BUILDING',
+  'VALIDATING',
+  'DEPLOYING',
+  'PUBLISHED',
+  'FAILED',
+  'CANCELLED',
+]);
+
+export type BuildJobState = z.infer<typeof buildJobStateSchema>;
+
+export type DeploymentStatus = z.infer<typeof deploymentStatusSchema>;
+
+export const buildJobTypeSchema = z.enum(['deploy', 'ai_generate', 'backup', 'cleanup']);
+export type BuildJobType = z.infer<typeof buildJobTypeSchema>;
 
 export const deploymentLogEntrySchema = z.object({
   ts: isoDateSchema,
@@ -125,7 +164,10 @@ export const deploymentDocSchema = z.object({
   commitSha: z.string().nullable(),
   commitMessage: z.string().nullable(),
   status: deploymentStatusSchema,
+  jobId: z.string().nullable().optional(),
+  jobState: buildJobStateSchema.optional(),
   storagePrefix: z.string().min(1),
+  storageBackend: z.enum(['gcs', 'firestore', 's3']).optional(),
   entryFile: z.string().min(1).default('index.html'),
   fileCount: z.number().int().nonnegative(),
   totalBytes: z.number().int().nonnegative(),
@@ -139,6 +181,32 @@ export const deploymentDocSchema = z.object({
 
 export type DeploymentDoc = z.infer<typeof deploymentDocSchema>;
 
+export const buildJobDocSchema = z.object({
+  id: z.string().min(1),
+  type: buildJobTypeSchema.default('deploy'),
+  projectId: z.string().min(1),
+  deploymentId: z.string().nullable().default(null),
+  ownerId: z.string().min(1),
+  state: buildJobStateSchema.default('QUEUED'),
+  attemptCount: z.number().int().nonnegative().default(0),
+  maxAttempts: z.number().int().positive().default(3),
+  idempotencyKey: z.string().min(1),
+  cancelRequested: z.boolean().default(false),
+  workerId: z.string().nullable().default(null),
+  leaseExpiresAt: isoDateSchema.nullable().default(null),
+  errorMessage: z.string().nullable().default(null),
+  deadLetter: z.boolean().default(false),
+  deadLetterReason: z.string().nullable().default(null),
+  logs: z.array(deploymentLogEntrySchema).default([]),
+  payload: z.record(z.string(), z.unknown()).default({}),
+  createdAt: isoDateSchema,
+  updatedAt: isoDateSchema,
+  startedAt: isoDateSchema.nullable().default(null),
+  finishedAt: isoDateSchema.nullable().default(null),
+});
+
+export type BuildJobDoc = z.infer<typeof buildJobDocSchema>;
+
 export const fileDocSchema = z.object({
   id: z.string().min(1),
   projectId: z.string().min(1),
@@ -149,6 +217,7 @@ export const fileDocSchema = z.object({
   sizeBytes: z.number().int().nonnegative(),
   sha256: z.string().min(1),
   storagePath: z.string().min(1),
+  storageBackend: z.enum(['gcs', 'firestore', 's3']).optional(),
   publicUrl: z.string().url().nullable(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
@@ -283,3 +352,27 @@ export const activityLogDocSchema = z.object({
 });
 
 export type ActivityLogDoc = z.infer<typeof activityLogDocSchema>;
+
+export const formSubmissionDocSchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().min(1),
+  ownerId: z.string().min(1),
+  slug: z.string().min(1),
+  formType: z.enum(['contact', 'reservation']),
+  name: z.string().trim().min(2).max(120),
+  email: z.string().trim().email().max(180),
+  message: z.string().trim().max(2000).default(''),
+  reservationDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .default(null),
+  guests: z.number().int().min(1).max(20).nullable().default(null),
+  recipientEmail: z.string().trim().max(180).nullable().default(null),
+  pagePath: z.string().trim().max(240).default('/'),
+  status: z.enum(['pending_review', 'reviewed', 'archived']).default('pending_review'),
+  createdAt: isoDateSchema,
+  updatedAt: isoDateSchema.optional(),
+});
+
+export type FormSubmissionDoc = z.infer<typeof formSubmissionDocSchema>;

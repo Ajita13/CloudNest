@@ -1,8 +1,28 @@
 'use client';
 
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowDown, ArrowUp, CopyPlus, GripVertical, Lock, Plus, Trash2 } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  BarChart3,
+  Braces,
+  Cloud,
+  Code2,
+  CopyPlus,
+  Cpu,
+  Database,
+  Globe,
+  GripVertical,
+  Layers,
+  Lock,
+  Palette,
+  Plus,
+  Sparkles,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
+import { normalizeFeatureItems, type SkillIconKey } from '@/lib/builder/skills';
 import type { BuilderBlock, BuilderBlockType, BuilderTheme } from '@/lib/builder/types';
 import { cn } from '@/lib/utils/cn';
 import { useBuilderStore } from '@/store/use-builder-store';
@@ -26,13 +46,25 @@ function InlineEditable({
   className?: string;
   multiline?: boolean;
 }) {
+  const spanRef = useRef<HTMLSpanElement | null>(null);
+
+  // Sync store changes (e.g., from PropertiesInspector, undo/redo, or load) into the contentEditable DOM node before paint.
+  useLayoutEffect(() => {
+    const el = spanRef.current;
+    if (!el) return;
+    if (document.activeElement === el) return;
+    if (el.textContent !== value) {
+      el.textContent = value;
+    }
+  }, [value]);
+
   return (
     <span
+      ref={spanRef}
       contentEditable
       suppressContentEditableWarning
       role="textbox"
       aria-multiline={multiline}
-      onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         if (!multiline && e.key === 'Enter') {
           e.preventDefault();
@@ -41,7 +73,11 @@ function InlineEditable({
       }}
       onBlur={(e) => {
         const next = e.currentTarget.textContent?.trim() ?? '';
-        if (next && next !== value) {
+        if (!next) {
+          e.currentTarget.textContent = value;
+          return;
+        }
+        if (next !== value) {
           onCommit(next);
         }
       }}
@@ -49,20 +85,37 @@ function InlineEditable({
         'cursor-text rounded px-1 -mx-1 outline-none transition-shadow focus:ring-2 focus:ring-[#E5142B]/70',
         className,
       )}
-    >
-      {value}
-    </span>
+    />
   );
 }
+
+const SKILL_ICON_COMPONENTS: Record<
+  Exclude<SkillIconKey, 'none'>,
+  React.ComponentType<{ className?: string }>
+> = {
+  code: Code2,
+  terminal: Terminal,
+  cpu: Cpu,
+  globe: Globe,
+  palette: Palette,
+  braces: Braces,
+  'bar-chart': BarChart3,
+  cloud: Cloud,
+  database: Database,
+  layers: Layers,
+  sparkles: Sparkles,
+};
 
 function BlockCanvasPreview({
   block,
   theme,
   onCommitProp,
+  onPatchProps,
 }: {
   block: BuilderBlock;
   theme: BuilderTheme;
   onCommitProp: (key: string, val: string) => void;
+  onPatchProps: (patch: Record<string, unknown>) => void;
 }) {
   const p = block.props;
   const padClass =
@@ -86,30 +139,32 @@ function BlockCanvasPreview({
   switch (block.type) {
     case 'navbar': {
       const links = asArr<{ label?: string; href?: string }>(p.links);
+      const brandValue =
+        typeof p.brand === 'string' ? p.brand : asStr(p.brandName, 'Aurora Studio');
+      const ctaLabelValue = asStr(p.ctaLabel);
+      const ctaHrefValue = asStr(p.ctaHref);
       return (
         <div
           style={blockStyle}
           className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-6 py-4"
         >
           <span className="font-display text-base font-bold">
-            <InlineEditable
-              value={asStr(p.brand, 'Aurora Studio')}
-              onCommit={(v) => onCommitProp('brand', v)}
-            />
+            <InlineEditable value={brandValue} onCommit={(v) => onCommitProp('brand', v)} />
           </span>
           <div className="flex flex-wrap items-center gap-4 text-xs opacity-80">
             {links.map((l, idx) => (
               <span key={idx}>{l.label ?? 'Link'}</span>
             ))}
-            {asStr(p.ctaLabel) ? (
+            {ctaLabelValue ? (
               <span
+                title={ctaHrefValue ? `Link: ${ctaHrefValue}` : undefined}
                 style={{
                   background: `linear-gradient(135deg, ${theme.primaryColor}, ${theme.accentColor})`,
                 }}
                 className="rounded-xl px-3 py-1.5 text-xs font-semibold text-white"
               >
                 <InlineEditable
-                  value={asStr(p.ctaLabel)}
+                  value={ctaLabelValue}
                   onCommit={(v) => onCommitProp('ctaLabel', v)}
                 />
               </span>
@@ -179,35 +234,70 @@ function BlockCanvasPreview({
       );
 
     case 'features': {
-      const items = asArr<{ title?: string; description?: string }>(p.items);
+      const items = normalizeFeatureItems(p.items);
+      const isLight = theme.mode === 'light';
       return (
         <div style={blockStyle} className={cn(padClass, alignClass, 'space-y-5')}>
           <div>
             <h3 className="font-display text-xl font-bold">
               <InlineEditable
-                value={asStr(p.heading, 'Features')}
+                value={asStr(p.heading, 'Technical Skills')}
                 onCommit={(v) => onCommitProp('heading', v)}
               />
             </h3>
-            <p className="mt-1 text-xs opacity-70">
-              <InlineEditable
-                value={asStr(p.subheading)}
-                onCommit={(v) => onCommitProp('subheading', v)}
-              />
-            </p>
+            {asStr(p.subheading) ? (
+              <p className="mt-1 text-xs opacity-70">
+                <InlineEditable
+                  value={asStr(p.subheading)}
+                  onCommit={(v) => onCommitProp('subheading', v)}
+                />
+              </p>
+            ) : null}
           </div>
-          <div className="grid gap-3 sm:grid-cols-3">
-            {items.map((item, i) => (
-              <div
-                key={i}
-                style={{ backgroundColor: theme.surfaceColor }}
-                className="rounded-xl border border-white/10 p-4 text-left"
-              >
-                <p className="text-xs font-semibold">{item.title}</p>
-                <p className="mt-1 text-[11px] opacity-70">{item.description}</p>
-              </div>
-            ))}
-          </div>
+          {items.length === 0 ? (
+            <div className="rounded-[14px] border border-dashed border-[#2A2A30] bg-[#101014]/60 p-6 text-center text-xs text-[#888888]">
+              No skill cards yet. Click &ldquo;+ Add Skill&rdquo; in the right-side Properties
+              panel.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {items.map((item, i) => {
+                const IconComp = item.icon !== 'none' ? SKILL_ICON_COMPONENTS[item.icon] : null;
+                return (
+                  <div
+                    key={i}
+                    style={{
+                      backgroundColor: isLight ? '#FFFFFF' : theme.surfaceColor || '#101014',
+                      borderColor: isLight ? '#EEEEEE' : '#2A2A30',
+                    }}
+                    className="rounded-[14px] border p-4 text-left transition-colors hover:border-[#E5142B]"
+                  >
+                    <div className="flex items-center gap-3">
+                      {IconComp ? (
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] border border-[#E5142B]/35 bg-[#E5142B]/15 text-[#E5142B]">
+                          <IconComp className="h-4 w-4" aria-hidden="true" />
+                        </span>
+                      ) : null}
+                      <p className="text-sm font-bold leading-tight">
+                        <InlineEditable
+                          value={item.title || 'Skill'}
+                          onCommit={(nextTitle) => {
+                            const updated = items.map((entry, idx) =>
+                              idx === i ? { ...entry, title: nextTitle } : entry,
+                            );
+                            onPatchProps({ items: updated });
+                          }}
+                        />
+                      </p>
+                    </div>
+                    {item.description ? (
+                      <p className="mt-2 text-[11px] opacity-75">{item.description}</p>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       );
     }
@@ -427,36 +517,126 @@ function BlockCanvasPreview({
         </div>
       );
 
-    case 'section':
-    default:
+    case 'app_portal': {
+      const seedCatalog = asArr<{ title?: string; category?: string; price?: string }>(
+        p.seedCatalog,
+      );
       return (
-        <div style={blockStyle} className={cn(padClass, alignClass)}>
+        <div style={blockStyle} className={padClass}>
           <div
             style={{ backgroundColor: theme.surfaceColor }}
-            className="space-y-2 rounded-2xl border border-white/10 p-6"
+            className="space-y-3 rounded-2xl border border-[#E5142B]/40 p-5"
           >
-            <span className="text-[11px] font-semibold uppercase tracking-wider opacity-70">
-              <InlineEditable
-                value={asStr(p.eyebrow, 'Section')}
-                onCommit={(v) => onCommitProp('eyebrow', v)}
-              />
-            </span>
-            <h3 className="font-display text-lg font-bold">
-              <InlineEditable
-                value={asStr(p.heading, 'Section Heading')}
-                onCommit={(v) => onCommitProp('heading', v)}
-              />
-            </h3>
-            <p className="text-xs opacity-75">
-              <InlineEditable
-                value={asStr(p.body)}
-                multiline
-                onCommit={(v) => onCommitProp('body', v)}
-              />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#E5142B]">
+                  Live Full-Stack Portal
+                </span>
+                <h3 className="font-display text-base font-bold">
+                  <InlineEditable
+                    value={asStr(p.title, 'Connected App Workspace')}
+                    onCommit={(v) => onCommitProp('title', v)}
+                  />
+                </h3>
+              </div>
+              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                Firestore CRUD Connected
+              </span>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {seedCatalog.slice(0, 3).map((item, idx) => (
+                <div key={idx} className="rounded-xl border border-white/10 bg-black/25 p-3">
+                  <p className="text-xs font-semibold">{item.title || 'Record'}</p>
+                  <p className="text-[10px] opacity-70">
+                    {item.category || 'General'} {item.price ? `• ${item.price}` : ''}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] opacity-70">
+              Includes live Search &amp; Filter, User Workflow Form (
+              {asStr(p.submissionEntity, 'requests')}), and Staff/Admin Triage Panel.
             </p>
           </div>
         </div>
       );
+    }
+
+    case 'section':
+    default: {
+      const cards = asArr<{ title?: string; badge?: string; meta?: string; description?: string }>(
+        p.cards,
+      );
+      const details = asArr<{ label?: string; value?: string }>(p.details);
+      const sectionImage = asStr(p.imageUrl);
+      return (
+        <div style={blockStyle} className={cn(padClass, alignClass)}>
+          <div
+            style={{ backgroundColor: theme.surfaceColor }}
+            className="space-y-3 rounded-2xl border border-white/10 p-6"
+          >
+            <div className={cn(sectionImage && 'grid items-center gap-4 md:grid-cols-2')}>
+              <div className="space-y-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider opacity-70">
+                  <InlineEditable
+                    value={asStr(p.eyebrow, 'Section')}
+                    onCommit={(v) => onCommitProp('eyebrow', v)}
+                  />
+                </span>
+                <h3 className="font-display text-lg font-bold">
+                  <InlineEditable
+                    value={asStr(p.heading, 'Section Heading')}
+                    onCommit={(v) => onCommitProp('heading', v)}
+                  />
+                </h3>
+                <p className="text-xs opacity-75">
+                  <InlineEditable
+                    value={asStr(p.body)}
+                    multiline
+                    onCommit={(v) => onCommitProp('body', v)}
+                  />
+                </p>
+              </div>
+              {sectionImage ? (
+                <img
+                  src={sectionImage}
+                  alt={asStr(p.imageAlt, asStr(p.heading, 'Section visual'))}
+                  className="h-44 w-full rounded-xl object-cover"
+                />
+              ) : null}
+            </div>
+            {cards.length > 0 ? (
+              <div className="grid gap-2.5 pt-2 sm:grid-cols-3">
+                {cards.map((c, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-white/10 bg-black/20 p-3 text-left"
+                  >
+                    <p className="text-xs font-semibold">{c.title}</p>
+                    {c.description ? (
+                      <p className="mt-1 text-[11px] opacity-70">{c.description}</p>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {details.length > 0 ? (
+              <div className="grid gap-2 pt-2 sm:grid-cols-2">
+                {details.map((d, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-white/10 bg-black/20 p-2.5 text-left"
+                  >
+                    <p className="text-[10px] font-semibold uppercase opacity-60">{d.label}</p>
+                    <p className="text-xs opacity-85">{d.value}</p>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
   }
 }
 
@@ -628,6 +808,7 @@ export function BuilderCanvas({ projectSlug }: { projectSlug: string }) {
                     block={block}
                     theme={doc.theme}
                     onCommitProp={(key, val) => updateBlockProps(block.id, { [key]: val })}
+                    onPatchProps={(patch) => updateBlockProps(block.id, patch)}
                   />
                 </div>
               );

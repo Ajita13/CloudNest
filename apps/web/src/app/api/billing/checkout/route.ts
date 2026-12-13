@@ -11,7 +11,7 @@ export const runtime = 'nodejs';
 
 const checkoutRequestSchema = z.object({
   plan: userPlanSchema,
-  provider: z.enum(['razorpay', 'stripe']).default('razorpay'),
+  provider: z.enum(['razorpay', 'stripe']).default('stripe'),
 });
 
 export async function POST(request: NextRequest) {

@@ -1,6 +1,5 @@
 'use client';
 
-import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Check, Quote } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -20,8 +19,6 @@ interface PricingAndSocialProps {
 }
 
 export function PricingAndSocialSection({ onSelectPlan }: PricingAndSocialProps) {
-  const [yearly, setYearly] = useState(true);
-
   return (
     <>
       {/* Pricing */}
@@ -33,41 +30,13 @@ export function PricingAndSocialSection({ onSelectPlan }: PricingAndSocialProps)
               Start free, scale when your traffic does
             </h2>
             <p className="text-base text-muted-foreground">
-              Transparent personal cloud plans with instant URLs and zero surprise overages.
+              Transparent monthly personal cloud plans with instant URLs and zero surprise overages.
             </p>
-
-            <div className="inline-flex items-center gap-2 rounded-2xl border border-border glass-card p-1.5">
-              <button
-                type="button"
-                onClick={() => setYearly(false)}
-                className={`rounded-xl px-4 py-1.5 text-xs font-medium transition-all ${
-                  !yearly
-                    ? 'brand-gradient text-white shadow-glow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Monthly
-              </button>
-              <button
-                type="button"
-                onClick={() => setYearly(true)}
-                className={`flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-medium transition-all ${
-                  yearly
-                    ? 'brand-gradient text-white shadow-glow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Yearly
-                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] text-emerald-300">
-                  Save 25%
-                </span>
-              </button>
-            </div>
           </div>
 
           <div className="grid gap-6 lg:grid-cols-3">
             {PRICING_TIERS.map((tier, index) => {
-              const price = yearly ? tier.yearlyPrice : tier.monthlyPrice;
+              const price = tier.monthlyPrice;
               return (
                 <motion.div
                   key={tier.id}

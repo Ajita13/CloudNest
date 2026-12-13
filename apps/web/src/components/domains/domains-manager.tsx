@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertCircle,
@@ -11,6 +11,7 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Star,
@@ -23,6 +24,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { PaginationControls } from '@/components/ui/pagination-controls';
 import { useToast } from '@/hooks/use-toast';
 import type { EnrichedDomain } from '@/lib/firebase/domains';
 import type { ProjectDoc } from '@/lib/schemas/firestore';
@@ -42,6 +44,32 @@ export function DomainsManager({ projectId }: DomainsManagerProps) {
   const [adding, setAdding] = useState(false);
   const [busyDomainId, setBusyDomainId] = useState<string | null>(null);
   const [verifyDetails, setVerifyDetails] = useState<Record<string, string[]>>({});
+  const [domainQuery, setDomainQuery] = useState('');
+  const [domainStatus, setDomainStatus] = useState<'all' | 'verified' | 'pending' | 'failed'>(
+    'all',
+  );
+  const [domainPage, setDomainPage] = useState(1);
+
+  const DOMAINS_PAGE_SIZE = 6;
+  const filteredDomains = useMemo(() => {
+    const q = domainQuery.trim().toLowerCase();
+    return domains.filter((d) => {
+      if (domainStatus !== 'all' && d.verificationStatus !== domainStatus) return false;
+      if (!q) return true;
+      return d.id.toLowerCase().includes(q) || (d.projectName ?? '').toLowerCase().includes(q);
+    });
+  }, [domains, domainQuery, domainStatus]);
+
+  useEffect(() => {
+    setDomainPage(1);
+  }, [domainQuery, domainStatus]);
+
+  const domainTotalPages = Math.max(1, Math.ceil(filteredDomains.length / DOMAINS_PAGE_SIZE));
+  const domainCurrentPage = Math.min(domainPage, domainTotalPages);
+  const paginatedDomains = filteredDomains.slice(
+    (domainCurrentPage - 1) * DOMAINS_PAGE_SIZE,
+    domainCurrentPage * DOMAINS_PAGE_SIZE,
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -297,7 +325,45 @@ export function DomainsManager({ projectId }: DomainsManagerProps) {
         />
       ) : (
         <div className="space-y-4">
-          {domains.map((domain) => {
+          <div className="flex flex-col gap-2.5 rounded-2xl border border-border/70 bg-card/55 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative w-full sm:max-w-xs">
+              <Search
+                className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                type="search"
+                value={domainQuery}
+                onChange={(e) => setDomainQuery(e.target.value)}
+                placeholder="Search hostname or project..."
+                className="pl-9"
+                aria-label="Filter domains"
+              />
+            </div>
+            <select
+              aria-label="Filter domain verification status"
+              value={domainStatus}
+              onChange={(e) =>
+                setDomainStatus(e.target.value as 'all' | 'verified' | 'pending' | 'failed')
+              }
+              className="h-9 rounded-2xl border border-input bg-background/60 px-3 text-xs font-medium text-foreground"
+            >
+              <option value="all">All statuses</option>
+              <option value="verified">Active / Verified</option>
+              <option value="pending">Pending DNS</option>
+              <option value="failed">Failed</option>
+            </select>
+          </div>
+
+          {filteredDomains.length === 0 ? (
+            <EmptyState
+              icon={Search}
+              title="No matching domains"
+              description="Try clearing your hostname query or status filter."
+            />
+          ) : null}
+
+          {paginatedDomains.map((domain) => {
             const busy = busyDomainId === domain.id;
             const statusBadge =
               domain.verificationStatus === 'verified' ? (
@@ -480,6 +546,14 @@ export function DomainsManager({ projectId }: DomainsManagerProps) {
               </Card>
             );
           })}
+
+          <PaginationControls
+            page={domainCurrentPage}
+            pageSize={DOMAINS_PAGE_SIZE}
+            totalItems={filteredDomains.length}
+            onPageChange={setDomainPage}
+            itemLabel="domains"
+          />
         </div>
       )}
     </div>

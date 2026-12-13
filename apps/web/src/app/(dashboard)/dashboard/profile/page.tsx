@@ -1,6 +1,8 @@
 import Image from 'next/image';
-import { Mail, Shield, UserCheck } from 'lucide-react';
+import Link from 'next/link';
+import { Mail, Settings, Shield, UserCheck } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { getAuthenticatedUser } from '@/lib/firebase/session';
 
@@ -10,11 +12,19 @@ export default async function DashboardProfilePage() {
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold tracking-tight">Profile</h1>
-        <p className="text-sm text-muted-foreground">
-          Details stored in your Firestore <code>users/{user.uid}</code> document.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-2xl font-bold tracking-tight">Profile</h1>
+          <p className="text-sm text-muted-foreground">
+            Details stored in your Firestore <code>users/{user.uid}</code> document.
+          </p>
+        </div>
+        <Button asChild variant="glass" size="sm">
+          <Link href="/dashboard/settings">
+            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+            Edit Settings
+          </Link>
+        </Button>
       </div>
 
       <Card>

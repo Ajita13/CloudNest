@@ -9,6 +9,7 @@ import { PageSkeleton } from '@/components/shared/page-skeleton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { PaginationControls } from '@/components/ui/pagination-controls';
 import { useToast } from '@/hooks/use-toast';
 import type { ProjectDoc } from '@/lib/schemas/firestore';
 import { DeleteProjectModal } from './delete-project-modal';
@@ -18,8 +19,9 @@ import { RenameProjectModal } from './rename-project-modal';
 import { DeployTriggerModal } from '@/components/deployments/deploy-trigger-modal';
 import { GitHubImportModal } from '@/components/github/github-import-modal';
 
-type StatusFilter = 'all' | 'live' | 'draft' | 'failed';
+type StatusFilter = 'all' | 'live' | 'draft' | 'failed' | 'paused';
 type SortOption = 'updated' | 'name' | 'created';
+const PROJECTS_PAGE_SIZE = 9;
 
 export function ProjectsClient() {
   const router = useRouter();
@@ -92,6 +94,8 @@ export function ProjectsClient() {
     }
   };
 
+  const [page, setPage] = useState(1);
+
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
     return projects
@@ -111,6 +115,17 @@ export function ProjectsClient() {
         return b.updatedAt.localeCompare(a.updatedAt);
       });
   }, [projects, search, statusFilter, sortBy]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, statusFilter, sortBy]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredProjects.length / PROJECTS_PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const paginatedProjects = filteredProjects.slice(
+    (currentPage - 1) * PROJECTS_PAGE_SIZE,
+    currentPage * PROJECTS_PAGE_SIZE,
+  );
 
   return (
     <div className="space-y-6">
@@ -159,7 +174,7 @@ export function ProjectsClient() {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-1 rounded-2xl border border-border/70 bg-background/40 p-1">
-            {(['all', 'live', 'draft', 'failed'] as StatusFilter[]).map((status) => (
+            {(['all', 'live', 'draft', 'paused', 'failed'] as StatusFilter[]).map((status) => (
               <button
                 key={status}
                 type="button"
@@ -256,20 +271,31 @@ export function ProjectsClient() {
           }
         />
       ) : (
-        <div
-          className={viewMode === 'grid' ? 'grid gap-5 sm:grid-cols-2 xl:grid-cols-3' : 'space-y-3'}
-        >
-          {filteredProjects.map((project) => (
-            <ProjectCard
-              key={project.id}
-              project={project}
-              viewMode={viewMode}
-              onDeploy={setDeployingProject}
-              onRename={setRenamingProject}
-              onDuplicate={(item) => void handleDuplicate(item)}
-              onDelete={setDeletingProject}
-            />
-          ))}
+        <div className="space-y-4">
+          <div
+            className={
+              viewMode === 'grid' ? 'grid gap-5 sm:grid-cols-2 xl:grid-cols-3' : 'space-y-3'
+            }
+          >
+            {paginatedProjects.map((project) => (
+              <ProjectCard
+                key={project.id}
+                project={project}
+                viewMode={viewMode}
+                onDeploy={setDeployingProject}
+                onRename={setRenamingProject}
+                onDuplicate={(item) => void handleDuplicate(item)}
+                onDelete={setDeletingProject}
+              />
+            ))}
+          </div>
+          <PaginationControls
+            page={currentPage}
+            pageSize={PROJECTS_PAGE_SIZE}
+            totalItems={filteredProjects.length}
+            onPageChange={setPage}
+            itemLabel="projects"
+          />
         </div>
       )}
 

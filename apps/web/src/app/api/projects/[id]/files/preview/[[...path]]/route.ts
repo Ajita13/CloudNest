@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { injectLiveHtmlBaseHref } from '@/lib/deploy/live-html';
 import { normalizeRelativeFilePath } from '@/lib/files/validation';
 import { readProjectFileByRelativePath } from '@/lib/firebase/files';
 import { ProjectRepositoryError } from '@/lib/firebase/projects';
@@ -8,7 +9,7 @@ import { buildSiteSecurityHeaders } from '@/lib/security/headers';
 export const dynamic = 'force-dynamic';
 
 /** Serves project files inline for the live preview iframe so relative CSS/JS/images resolve cleanly. */
-export async function GET(_request: Request, context: { params: { id: string; path?: string[] } }) {
+export async function GET(request: Request, context: { params: { id: string; path?: string[] } }) {
   const user = await getAuthenticatedUser();
   if (!user) {
     return new NextResponse('Unauthorized', { status: 401 });
@@ -28,7 +29,19 @@ export async function GET(_request: Request, context: { params: { id: string; pa
     );
 
     const isHtml = file.contentType.toLowerCase().startsWith('text/html');
-    return new NextResponse(new Uint8Array(buffer), {
+    let bodyBytes: Buffer = buffer;
+    if (isHtml) {
+      const lastSlash = normalized.lastIndexOf('/');
+      const assetDir = lastSlash === -1 ? '' : normalized.slice(0, lastSlash + 1);
+      const previewBase = `/api/projects/${encodeURIComponent(context.params.id)}/files/preview/${assetDir}`;
+      const requestPathname = new URL(request.url).pathname;
+      bodyBytes = Buffer.from(
+        injectLiveHtmlBaseHref(buffer.toString('utf-8'), previewBase, requestPathname),
+        'utf-8',
+      );
+    }
+
+    return new NextResponse(new Uint8Array(bodyBytes), {
       status: 200,
       headers: {
         'Content-Type': file.contentType,

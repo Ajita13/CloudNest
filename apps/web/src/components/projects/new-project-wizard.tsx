@@ -29,6 +29,7 @@ import {
   ModalTitle,
 } from '@/components/ui/modal';
 import { useToast } from '@/hooks/use-toast';
+import { WEBSITE_CATEGORIES, type WebsiteCategory } from '@/lib/ai/website-blueprint';
 import { slugSchema, type ProjectDoc } from '@/lib/schemas/firestore';
 import { cn } from '@/lib/utils/cn';
 import { slugifyProjectName } from '@/lib/utils/slug';
@@ -50,9 +51,15 @@ const SOURCE_OPTIONS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   {
+    id: 'ai',
+    title: 'AI Website Generator',
+    description: 'Generate a complete, multi-section interactive website from your idea.',
+    icon: Sparkles,
+  },
+  {
     id: 'template',
     title: 'Starter Template',
-    description: 'Begin with a curated SaaS, portfolio, bio, or docs layout.',
+    description: 'Begin with a curated SaaS, portfolio, bistro, or docs layout.',
     icon: LayoutTemplate,
   },
   {
@@ -108,6 +115,11 @@ export function NewProjectWizard({
   const [slugEditedManually, setSlugEditedManually] = useState(false);
   const [framework, setFramework] = useState<FrameworkType>('static');
   const [description, setDescription] = useState('');
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiCategory, setAiCategory] = useState<'auto' | WebsiteCategory>('auto');
+  const [aiPages, setAiPages] = useState<string[]>(['About', 'Contact']);
+  const [aiMode, setAiMode] = useState<'auto' | 'dark' | 'light'>('auto');
+  const [aiPrimaryColor, setAiPrimaryColor] = useState('#E5142B');
   const [submitting, setSubmitting] = useState(false);
 
   const [slugChecking, setSlugChecking] = useState(false);
@@ -126,6 +138,11 @@ export function NewProjectWizard({
       setSlugEditedManually(false);
       setFramework('static');
       setDescription('');
+      setAiPrompt('');
+      setAiCategory('auto');
+      setAiPages(['About', 'Contact']);
+      setAiMode('auto');
+      setAiPrimaryColor('#E5142B');
       setSlugStatus(null);
     }
   }, [open, initialMethod]);
@@ -222,6 +239,17 @@ export function NewProjectWizard({
           sourceType,
           framework,
           templateId: sourceType === 'template' ? templateId : null,
+          ...(sourceType === 'ai'
+            ? {
+                ...(aiPrompt.trim() ? { aiPrompt: aiPrompt.trim() } : {}),
+                aiOptions: {
+                  category: aiCategory,
+                  requiredPages: aiPages,
+                  preferredMode: aiMode,
+                  preferredPrimaryColor: aiPrimaryColor,
+                },
+              }
+            : {}),
         }),
       });
 
@@ -334,12 +362,54 @@ export function NewProjectWizard({
         {step === 2 ? (
           <div className="space-y-4 py-2">
             <Input
-              label="Project Name"
-              placeholder="Aurora Design Studio"
+              label={
+                sourceType === 'ai'
+                  ? 'Application / Website Title (Just enter a title!)'
+                  : 'Project Name'
+              }
+              placeholder={
+                sourceType === 'ai'
+                  ? 'e.g. Hospital Management System, Job Portal, E-Commerce Platform'
+                  : 'Aurora Design Studio'
+              }
               value={name}
               onChange={(e) => setName(e.target.value)}
               autoFocus
             />
+
+            {sourceType === 'ai' ? (
+              <div className="space-y-1.5">
+                <p className="text-[11px] text-muted-foreground">
+                  Or pick an example title — CloudNest auto-discovers modules, roles, database
+                  schemas, and connected APIs from the title alone:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'Hospital Management System',
+                    'Restaurant Management Website',
+                    'E-Commerce Platform',
+                    'College Management System',
+                    'Online Learning Platform',
+                    'Job Portal',
+                    'Library Management System',
+                    'Hotel Booking Platform',
+                    'Real Estate Management Platform',
+                    'Event Management System',
+                    'Gym Management Website',
+                    'Travel Booking Website',
+                  ].map((exampleTitle) => (
+                    <button
+                      key={exampleTitle}
+                      type="button"
+                      onClick={() => setName(exampleTitle)}
+                      className="rounded-lg border border-border/80 bg-background/60 px-2 py-1 text-[10px] font-medium text-muted-foreground transition hover:border-[#E5142B] hover:text-foreground"
+                    >
+                      {exampleTitle}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             <div className="space-y-2">
               <Input
@@ -412,6 +482,126 @@ export function NewProjectWizard({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
             />
+
+            {sourceType === 'ai' ? (
+              <div className="space-y-3 rounded-[14px] border border-border/80 bg-background/50 p-3.5">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label
+                      className="block text-xs font-medium text-foreground"
+                      htmlFor="ai-site-category"
+                    >
+                      Website Category
+                    </label>
+                    <select
+                      id="ai-site-category"
+                      value={aiCategory}
+                      onChange={(e) => setAiCategory(e.target.value as 'auto' | WebsiteCategory)}
+                      className="h-9 w-full rounded-[10px] border border-border bg-card px-3 text-xs capitalize text-foreground"
+                    >
+                      <option value="auto">Auto-detect from title &amp; prompt</option>
+                      {WEBSITE_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label
+                        className="block text-xs font-medium text-foreground"
+                        htmlFor="ai-theme-mode"
+                      >
+                        Theme Mode
+                      </label>
+                      <select
+                        id="ai-theme-mode"
+                        value={aiMode}
+                        onChange={(e) => setAiMode(e.target.value as 'auto' | 'dark' | 'light')}
+                        className="h-9 w-full rounded-[10px] border border-border bg-card px-2.5 text-xs text-foreground"
+                      >
+                        <option value="auto">Auto</option>
+                        <option value="dark">Dark</option>
+                        <option value="light">Light</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        className="block text-xs font-medium text-foreground"
+                        htmlFor="ai-primary-color"
+                      >
+                        Brand Color
+                      </label>
+                      <input
+                        id="ai-primary-color"
+                        type="color"
+                        value={aiPrimaryColor}
+                        onChange={(e) => setAiPrimaryColor(e.target.value)}
+                        className="h-9 w-full cursor-pointer rounded-[10px] border border-border bg-card p-1"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-foreground">
+                    Additional Pages to Generate
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {['About', 'Catalog', 'Gallery', 'Contact'].map((pageLabel) => {
+                      const active = aiPages.includes(pageLabel);
+                      return (
+                        <button
+                          key={pageLabel}
+                          type="button"
+                          onClick={() =>
+                            setAiPages((prev) =>
+                              prev.includes(pageLabel)
+                                ? prev.filter((item) => item !== pageLabel)
+                                : [...prev, pageLabel],
+                            )
+                          }
+                          className={cn(
+                            'rounded-xl border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                            active
+                              ? 'border-[#E5142B] bg-[#E5142B]/15 text-foreground'
+                              : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {pageLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    className="block text-xs font-medium text-foreground"
+                    htmlFor="ai-site-prompt"
+                  >
+                    Optional Requirements &amp; Custom Notes (Leave blank to auto-discover from
+                    title)
+                  </label>
+                  <textarea
+                    id="ai-site-prompt"
+                    rows={3}
+                    value={aiPrompt}
+                    onChange={(e) => setAiPrompt(e.target.value)}
+                    placeholder="Optional — leave empty to auto-discover all modules, user roles, database collections, pages, and workflows directly from your project title."
+                    className="w-full rounded-[12px] border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-[#E5142B] focus:outline-none"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Automatically builds a validated full-stack architecture blueprint, connected
+                    Firestore CRUD portal (`/api/app-runtime`), Admin Panel, role workflows, and
+                    self-verification report.
+                  </p>
+                </div>
+              </div>
+            ) : null}
 
             <div className="rounded-[14px] border border-[#E5142B]/25 bg-background/60 p-4 text-xs">
               <p className="mb-2 flex items-center gap-1.5 font-semibold text-foreground">

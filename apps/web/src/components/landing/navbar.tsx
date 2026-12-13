@@ -13,7 +13,7 @@ import { useAuth } from '@/hooks/use-auth';
 const navLinks = [
   { label: 'Features', href: '#features' },
   { label: 'Pricing', href: '#pricing' },
-  { label: 'Docs', href: '/design-system' },
+  { label: 'FAQ', href: '#faq' },
 ];
 
 export function LandingNavbar() {

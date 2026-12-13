@@ -1,16 +1,47 @@
 'use client';
 
-import { Palette, SearchCheck, Sliders } from 'lucide-react';
+import { Palette, Plus, SearchCheck, Sliders, Sparkles, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import type { BuilderBlockStyle, BuilderTheme } from '@/lib/builder/types';
+import {
+  DEFAULT_TECHNICAL_SKILLS,
+  normalizeFeatureItems,
+  SKILL_ICON_OPTIONS,
+  type FeatureSkillItem,
+  type SkillIconKey,
+} from '@/lib/builder/skills';
+import type { BuilderBlock, BuilderBlockStyle, BuilderTheme } from '@/lib/builder/types';
 import { useBuilderStore } from '@/store/use-builder-store';
+
+const QUICK_IMAGE_PRESETS = [
+  {
+    label: 'Modern Workspace',
+    url: 'https://images.unsplash.com/photo-1497366216548-37526070297c?auto=format&fit=crop&w=1200&q=80',
+  },
+  {
+    label: 'Studio Portrait',
+    url: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1000&q=80',
+  },
+  {
+    label: 'Code & Tech',
+    url: 'https://images.unsplash.com/photo-1498050108023-c5249f4df085?auto=format&fit=crop&w=1200&q=80',
+  },
+  {
+    label: 'Editorial Abstract',
+    url: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80',
+  },
+] as const;
 
 function asStr(val: unknown): string {
   return typeof val === 'string' ? val : '';
 }
 
-export function PropertiesInspector() {
+interface PropertiesInspectorProps {
+  onRegenerateSection?: (block: BuilderBlock) => void;
+}
+
+export function PropertiesInspector({ onRegenerateSection }: PropertiesInspectorProps) {
   const doc = useBuilderStore((s) => s.document);
   const activePageId = useBuilderStore((s) => s.activePageId);
   const selectedBlockId = useBuilderStore((s) => s.selectedBlockId);
@@ -53,13 +84,27 @@ export function PropertiesInspector() {
             </div>
           ) : (
             <>
-              <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
-                <span className="text-xs font-semibold uppercase tracking-wider text-[#E5142B]">
-                  {selectedBlock.type}
-                </span>
-                <span className="font-mono text-[10px] text-muted-foreground">
-                  {selectedBlock.id}
-                </span>
+              <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-2.5">
+                <div className="min-w-0">
+                  <span className="block text-xs font-semibold uppercase tracking-wider text-[#E5142B]">
+                    {selectedBlock.type}
+                  </span>
+                  <span className="block truncate font-mono text-[10px] text-muted-foreground">
+                    {selectedBlock.id}
+                  </span>
+                </div>
+                {onRegenerateSection ? (
+                  <Button
+                    type="button"
+                    variant="glass"
+                    size="sm"
+                    className="h-7 shrink-0 px-2 text-[11px]"
+                    onClick={() => onRegenerateSection(selectedBlock)}
+                  >
+                    <Sparkles className="h-3 w-3 text-[#E5142B]" aria-hidden="true" />
+                    AI Rewrite
+                  </Button>
+                ) : null}
               </div>
 
               {/* Content Fields */}
@@ -68,10 +113,15 @@ export function PropertiesInspector() {
                   Content &amp; Links
                 </p>
 
-                {typeof selectedBlock.props.brand === 'string' ? (
+                {typeof selectedBlock.props.brand === 'string' ||
+                typeof selectedBlock.props.brandName === 'string' ? (
                   <Input
                     label="Brand Name"
-                    value={asStr(selectedBlock.props.brand)}
+                    value={
+                      typeof selectedBlock.props.brand === 'string'
+                        ? selectedBlock.props.brand
+                        : asStr(selectedBlock.props.brandName)
+                    }
                     onChange={(e) => updateBlockProps(selectedBlock.id, { brand: e.target.value })}
                   />
                 ) : null}
@@ -98,10 +148,21 @@ export function PropertiesInspector() {
 
                 {typeof selectedBlock.props.heading === 'string' ? (
                   <Input
-                    label="Heading"
+                    label={selectedBlock.type === 'features' ? 'Section Title' : 'Heading'}
                     value={asStr(selectedBlock.props.heading)}
                     onChange={(e) =>
                       updateBlockProps(selectedBlock.id, { heading: e.target.value })
+                    }
+                  />
+                ) : null}
+
+                {selectedBlock.type === 'features' ? (
+                  <Input
+                    label="Subheading (Optional)"
+                    placeholder="Core languages, tools, and cloud technologies"
+                    value={asStr(selectedBlock.props.subheading)}
+                    onChange={(e) =>
+                      updateBlockProps(selectedBlock.id, { subheading: e.target.value })
                     }
                   />
                 ) : null}
@@ -187,15 +248,46 @@ export function PropertiesInspector() {
                   </div>
                 ) : null}
 
-                {typeof selectedBlock.props.imageUrl === 'string' ? (
-                  <Input
-                    label="Image URL"
-                    placeholder="https://... or assets/hero.png"
-                    value={asStr(selectedBlock.props.imageUrl)}
-                    onChange={(e) =>
-                      updateBlockProps(selectedBlock.id, { imageUrl: e.target.value })
-                    }
-                  />
+                {typeof selectedBlock.props.imageUrl === 'string' ||
+                typeof selectedBlock.props.src === 'string' ? (
+                  <div className="space-y-1.5">
+                    <Input
+                      label="Image URL"
+                      placeholder="https://... or assets/hero.png"
+                      value={
+                        typeof selectedBlock.props.imageUrl === 'string'
+                          ? asStr(selectedBlock.props.imageUrl)
+                          : asStr(selectedBlock.props.src)
+                      }
+                      onChange={(e) =>
+                        updateBlockProps(
+                          selectedBlock.id,
+                          typeof selectedBlock.props.imageUrl === 'string'
+                            ? { imageUrl: e.target.value }
+                            : { src: e.target.value },
+                        )
+                      }
+                    />
+                    <div className="flex flex-wrap gap-1">
+                      {QUICK_IMAGE_PRESETS.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            updateBlockProps(
+                              selectedBlock.id,
+                              typeof selectedBlock.props.imageUrl === 'string'
+                                ? { imageUrl: preset.url }
+                                : { src: preset.url },
+                            )
+                          }
+                          className="rounded-lg border border-border/70 bg-background/50 px-2 py-0.5 text-[10px] text-muted-foreground transition hover:border-[#E5142B] hover:text-foreground"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 ) : null}
 
                 {typeof selectedBlock.props.recipientEmail === 'string' ? (
@@ -217,6 +309,129 @@ export function PropertiesInspector() {
                     }
                   />
                 ) : null}
+
+                {selectedBlock.type === 'features'
+                  ? (() => {
+                      const items = normalizeFeatureItems(selectedBlock.props.items);
+                      const commitItems = (nextItems: FeatureSkillItem[]) =>
+                        updateBlockProps(selectedBlock.id, { items: nextItems });
+                      return (
+                        <div className="space-y-2.5 border-t border-border/60 pt-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                              Skill Cards ({items.length})
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateBlockProps(selectedBlock.id, {
+                                    heading: 'Technical Skills',
+                                    items: DEFAULT_TECHNICAL_SKILLS.map((s) => ({ ...s })),
+                                  })
+                                }
+                                title="Load Technical Skills (Python, Java, C, HTML, CSS, JavaScript, Linux, Power BI, Cloud Computing)"
+                                className="inline-flex items-center gap-1 rounded-[8px] border border-[#2A2A30] bg-[#08080A] px-2 py-1 text-[11px] font-medium text-white transition-colors hover:border-[#E5142B]"
+                              >
+                                <Sparkles className="h-3 w-3 text-[#E5142B]" aria-hidden="true" />
+                                Preset
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  commitItems([
+                                    ...items,
+                                    { title: 'New Skill', description: '', icon: 'code' },
+                                  ])
+                                }
+                                className="inline-flex items-center gap-1 rounded-[8px] bg-[#E5142B] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#C20F23]"
+                              >
+                                <Plus className="h-3 w-3" aria-hidden="true" />
+                                Add Skill
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2">
+                            {items.map((item, idx) => (
+                              <div
+                                key={idx}
+                                className="space-y-2 rounded-[10px] border border-[#2A2A30] bg-[#08080A] p-2.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#E5142B]">
+                                    Skill #{idx + 1}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      commitItems(items.filter((_, itemIdx) => itemIdx !== idx))
+                                    }
+                                    aria-label={`Delete ${item.title || `skill ${idx + 1}`}`}
+                                    className="rounded p-1 text-[#888888] transition-colors hover:bg-[#E5142B]/15 hover:text-[#E5142B]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+
+                                <Input
+                                  label="Skill Name"
+                                  value={item.title}
+                                  onChange={(e) => {
+                                    const updated = items.map((entry, itemIdx) =>
+                                      itemIdx === idx ? { ...entry, title: e.target.value } : entry,
+                                    );
+                                    commitItems(updated);
+                                  }}
+                                />
+
+                                <div className="space-y-1">
+                                  <label
+                                    htmlFor={`skill-icon-${idx}`}
+                                    className="block text-xs font-medium"
+                                  >
+                                    Icon (Optional)
+                                  </label>
+                                  <select
+                                    id={`skill-icon-${idx}`}
+                                    value={item.icon}
+                                    onChange={(e) => {
+                                      const nextIcon = e.target.value as SkillIconKey;
+                                      const updated = items.map((entry, itemIdx) =>
+                                        itemIdx === idx ? { ...entry, icon: nextIcon } : entry,
+                                      );
+                                      commitItems(updated);
+                                    }}
+                                    className="h-9 w-full rounded-[10px] border border-[#2A2A30] bg-[#101014] px-2.5 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5142B]"
+                                  >
+                                    {SKILL_ICON_OPTIONS.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <Input
+                                  label="Note (Optional)"
+                                  placeholder="Optional subtitle or stack note"
+                                  value={item.description}
+                                  onChange={(e) => {
+                                    const updated = items.map((entry, itemIdx) =>
+                                      itemIdx === idx
+                                        ? { ...entry, description: e.target.value }
+                                        : entry,
+                                    );
+                                    commitItems(updated);
+                                  }}
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()
+                  : null}
               </div>
 
               {/* Style, Spacing & Animation Controls */}

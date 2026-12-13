@@ -93,7 +93,7 @@ export function FaqAndFooterSection({ onGetStarted }: FaqAndFooterProps) {
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </Button>
                 <Button asChild variant="glass" size="lg">
-                  <Link href="/design-system">View UI Kit</Link>
+                  <a href="#templates">Explore Templates</a>
                 </Button>
               </div>
             </div>
@@ -139,16 +139,21 @@ export function FaqAndFooterSection({ onGetStarted }: FaqAndFooterProps) {
           </div>
 
           <div className="space-y-2.5 text-sm">
-            <p className="font-display font-semibold text-foreground">Resources</p>
+            <p className="font-display font-semibold text-foreground">Account</p>
             <ul className="space-y-1.5 text-xs text-muted-foreground">
               <li>
-                <Link href="/design-system" className="hover:text-foreground">
-                  Design System
+                <Link href="/login" className="hover:text-foreground">
+                  Sign In
                 </Link>
               </li>
               <li>
-                <Link href="/api/health" className="hover:text-foreground">
-                  System Health
+                <Link href="/register" className="hover:text-foreground">
+                  Create Account
+                </Link>
+              </li>
+              <li>
+                <Link href="/dashboard" className="hover:text-foreground">
+                  Dashboard
                 </Link>
               </li>
             </ul>

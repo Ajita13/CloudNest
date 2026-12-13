@@ -3,7 +3,26 @@ import { randomUUID } from 'node:crypto';
 import { PLAN_LIMITS } from '@/lib/constants/plans';
 import { getClientEnv, getServerEnv } from '@/lib/env';
 import { getAdminDb, getAdminStorage } from '@/lib/firebase/admin';
+import {
+  assertFirestoreProjectQuota,
+  BlobStoreError,
+  copyProjectBlob,
+  resolveStorageBackend,
+  type BlobDb,
+  type BlobStorageBackend,
+} from '@/lib/firebase/blob-store';
+import {
+  assertProjectNotDeleting,
+  buildVersionedProjectStoragePath,
+  executeSafeProjectDeletion,
+  runProjectMutationTransaction,
+  withProjectMutationLease,
+  type CleanupBucket,
+  type CleanupDb,
+  type ProjectTransactionDb,
+} from '@/lib/firebase/project-cleanup';
 import { buildPublicSiteUrl } from '@/lib/security/origin-isolation';
+import { createS3BucketFromConfig } from '@/lib/storage/s3-blob-bucket';
 import {
   projectDocSchema,
   type DeploymentDoc,
@@ -51,12 +70,17 @@ function normalizeProject(id: string, raw: Partial<ProjectDoc>, fallbackOwner: s
     templateId: raw.templateId ?? null,
     githubRepo: raw.githubRepo ?? null,
     builderState: raw.builderState ?? null,
+    aiBlueprint: raw.aiBlueprint ?? null,
+    websiteBlueprint: raw.websiteBlueprint ?? null,
+    appArchitecture: raw.appArchitecture ?? null,
+    verificationReport: raw.verificationReport ?? null,
     activeDeploymentId: raw.activeDeploymentId ?? null,
     latestDeploymentId: raw.latestDeploymentId ?? null,
     status: raw.status ?? 'draft',
     liveUrl: buildPublicSiteUrl(slug),
     thumbnailUrl: raw.thumbnailUrl ?? null,
     totalBytes: raw.totalBytes ?? 0,
+    deletingStartedAt: raw.deletingStartedAt ?? null,
     createdAt: toIsoString(raw.createdAt, nowIso),
     updatedAt: toIsoString(raw.updatedAt, nowIso),
     publishedAt: raw.publishedAt ? toIsoString(raw.publishedAt, nowIso) : null,
@@ -134,12 +158,14 @@ export async function createProjectForUser(
     templateId: input.templateId,
     githubRepo: null,
     builderState: null,
+    aiBlueprint: input.aiBlueprint ?? null,
     activeDeploymentId: null,
     latestDeploymentId: null,
     status: 'draft',
     liveUrl: `/s/${input.slug}`,
     thumbnailUrl: null,
     totalBytes: 0,
+    deletingStartedAt: null,
     createdAt: now,
     updatedAt: now,
     publishedAt: null,
@@ -258,39 +284,39 @@ export async function updateProjectForOwner(
   input: UpdateProjectInput,
 ): Promise<ProjectDoc> {
   const db = requireDb();
-  const projectRef = db.collection('projects').doc(projectId);
-  const snap = await projectRef.get();
-  if (!snap.exists) {
-    throw new ProjectRepositoryError('Project not found.', 404);
-  }
+  return runProjectMutationTransaction({
+    db: db as unknown as ProjectTransactionDb,
+    projectId,
+    uid,
+    action: 'updated',
+    createError: (message, status) => new ProjectRepositoryError(message, status),
+    mutate: async ({ tx, projectRef, project }) => {
+      const existing = normalizeProject(projectRef.id, project as Partial<ProjectDoc>, uid);
+      const now = new Date().toISOString();
+      const updated = projectDocSchema.parse({
+        ...existing,
+        name: input.name ?? existing.name,
+        description: input.description ?? existing.description,
+        framework: input.framework ?? existing.framework,
+        githubRepo: input.githubRepo !== undefined ? input.githubRepo : existing.githubRepo,
+        updatedAt: now,
+      });
 
-  const existing = normalizeProject(snap.id, snap.data() as Partial<ProjectDoc>, uid);
-  if (existing.ownerId !== uid) {
-    throw new ProjectRepositoryError('Forbidden.', 403);
-  }
+      tx.set(
+        projectRef,
+        {
+          name: updated.name,
+          description: updated.description,
+          framework: updated.framework,
+          githubRepo: updated.githubRepo,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
 
-  const now = new Date().toISOString();
-  const updated = projectDocSchema.parse({
-    ...existing,
-    name: input.name ?? existing.name,
-    description: input.description ?? existing.description,
-    framework: input.framework ?? existing.framework,
-    githubRepo: input.githubRepo !== undefined ? input.githubRepo : existing.githubRepo,
-    updatedAt: now,
-  });
-
-  await projectRef.set(
-    {
-      name: updated.name,
-      description: updated.description,
-      framework: updated.framework,
-      githubRepo: updated.githubRepo,
-      updatedAt: now,
+      return updated;
     },
-    { merge: true },
-  );
-
-  return updated;
+  });
 }
 
 export async function duplicateProjectForOwner(
@@ -298,139 +324,218 @@ export async function duplicateProjectForOwner(
   user: UserDoc,
 ): Promise<ProjectDoc> {
   const db = requireDb();
-  const sourceSnap = await db.collection('projects').doc(projectId).get();
-  if (!sourceSnap.exists) {
-    throw new ProjectRepositoryError('Source project not found.', 404);
-  }
+  const txDb = db as unknown as ProjectTransactionDb;
+  const cleanupDb = db as unknown as CleanupDb;
 
-  const source = normalizeProject(
-    sourceSnap.id,
-    sourceSnap.data() as Partial<ProjectDoc>,
-    user.uid,
-  );
-  if (source.ownerId !== user.uid) {
-    throw new ProjectRepositoryError('Forbidden.', 403);
-  }
+  return withProjectMutationLease(
+    {
+      db: txDb,
+      projectId,
+      uid: user.uid,
+      action: 'duplicated',
+      createError: (message, status) => new ProjectRepositoryError(message, status),
+    },
+    async (lease) => {
+      lease.assertActive();
+      const sourceSnap = await db.collection('projects').doc(projectId).get();
+      if (!sourceSnap.exists) {
+        throw new ProjectRepositoryError('Source project not found.', 404);
+      }
 
-  const maxProjects = PLAN_LIMITS[user.plan]?.maxProjects ?? PLAN_LIMITS.free.maxProjects;
-  const maxStorageBytes =
-    PLAN_LIMITS[user.plan]?.maxStorageBytes ?? PLAN_LIMITS.free.maxStorageBytes;
-  const existingProjectsSnap = await db
-    .collection('projects')
-    .where('ownerId', '==', user.uid)
-    .get();
-  if (existingProjectsSnap.size >= maxProjects) {
-    throw new ProjectRepositoryError(
-      `Plan limit reached (${maxProjects} sites on ${user.plan} plan).`,
-      403,
-    );
-  }
-
-  if (user.storageUsed + source.totalBytes > maxStorageBytes) {
-    throw new ProjectRepositoryError(
-      `Duplicating this project would exceed your ${user.plan} plan storage quota.`,
-      413,
-    );
-  }
-
-  const baseSlug = `${source.slug.slice(0, 38)}-copy`;
-  let candidateSlug = baseSlug;
-  for (let attempt = 1; attempt <= 15; attempt += 1) {
-    const check = await checkSlugAvailability(candidateSlug);
-    if (check.available) break;
-    candidateSlug = `${source.slug.slice(0, 35)}-copy-${attempt + 1}`;
-  }
-
-  const duplicated = await createProjectForUser(user, {
-    name: `${source.name.slice(0, 72)} (Copy)`,
-    slug: candidateSlug,
-    description: source.description,
-    sourceType: source.sourceType,
-    framework: source.framework,
-    templateId: source.templateId,
-  });
-
-  // Clone workspace files & builder state if present
-  const sourceFilesSnap = await db.collection('projects').doc(projectId).collection('files').get();
-  const bucketName =
-    getServerEnv().FIREBASE_STORAGE_BUCKET ?? getClientEnv().NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET;
-  const storage = getAdminStorage();
-
-  if (sourceFilesSnap.size > 0 && storage && bucketName) {
-    const bucket = storage.bucket(bucketName);
-    const now = new Date().toISOString();
-    let copiedBytes = 0;
-
-    for (const fileSnap of sourceFilesSnap.docs) {
-      const fileData = fileSnap.data() as {
-        id: string;
-        path: string;
-        contentType: string;
-        sizeBytes: number;
-        sha256: string;
-        storagePath: string;
-      };
-      const nextStoragePath = `users/${user.uid}/projects/${duplicated.id}/${fileData.path}`;
-      await bucket
-        .file(fileData.storagePath)
-        .copy(bucket.file(nextStoragePath))
-        .catch(() => undefined);
-
-      copiedBytes += fileData.sizeBytes ?? 0;
-      await db
-        .collection('projects')
-        .doc(duplicated.id)
-        .collection('files')
-        .doc(fileData.id)
-        .set({
-          ...fileData,
-          projectId: duplicated.id,
-          deploymentId: null,
-          ownerId: user.uid,
-          storagePath: nextStoragePath,
-          publicUrl: null,
-          createdAt: now,
-          updatedAt: now,
-        });
-    }
-
-    await db.collection('projects').doc(duplicated.id).set(
-      {
-        totalBytes: copiedBytes,
-        builderState: source.builderState,
-        updatedAt: now,
-      },
-      { merge: true },
-    );
-
-    await db
-      .collection('users')
-      .doc(user.uid)
-      .set(
-        {
-          storageUsed: user.storageUsed + copiedBytes,
-          updatedAt: now,
-        },
-        { merge: true },
+      const source = normalizeProject(
+        sourceSnap.id,
+        sourceSnap.data() as Partial<ProjectDoc>,
+        user.uid,
+      );
+      if (source.ownerId !== user.uid) {
+        throw new ProjectRepositoryError('Forbidden.', 403);
+      }
+      assertProjectNotDeleting(
+        source.status,
+        'duplicated',
+        (message, status) => new ProjectRepositoryError(message, status),
       );
 
-    return {
-      ...duplicated,
-      totalBytes: copiedBytes,
-      builderState: source.builderState,
-      updatedAt: now,
-    };
-  }
+      const maxProjects = PLAN_LIMITS[user.plan]?.maxProjects ?? PLAN_LIMITS.free.maxProjects;
+      const maxStorageBytes =
+        PLAN_LIMITS[user.plan]?.maxStorageBytes ?? PLAN_LIMITS.free.maxStorageBytes;
+      const existingProjectsSnap = await db
+        .collection('projects')
+        .where('ownerId', '==', user.uid)
+        .get();
+      if (existingProjectsSnap.size >= maxProjects) {
+        throw new ProjectRepositoryError(
+          `Plan limit reached (${maxProjects} sites on ${user.plan} plan).`,
+          403,
+        );
+      }
 
-  if (source.builderState) {
-    await db
-      .collection('projects')
-      .doc(duplicated.id)
-      .set({ builderState: source.builderState }, { merge: true });
-    return { ...duplicated, builderState: source.builderState };
-  }
+      if (user.storageUsed + source.totalBytes > maxStorageBytes) {
+        throw new ProjectRepositoryError(
+          `Duplicating this project would exceed your ${user.plan} plan storage quota.`,
+          413,
+        );
+      }
 
-  return duplicated;
+      const baseSlug = `${source.slug.slice(0, 38)}-copy`;
+      let candidateSlug = baseSlug;
+      for (let attempt = 1; attempt <= 15; attempt += 1) {
+        const check = await checkSlugAvailability(candidateSlug);
+        if (check.available) break;
+        candidateSlug = `${source.slug.slice(0, 35)}-copy-${attempt + 1}`;
+      }
+
+      const duplicated = await createProjectForUser(user, {
+        name: `${source.name.slice(0, 72)} (Copy)`,
+        slug: candidateSlug,
+        description: source.description,
+        sourceType: source.sourceType,
+        framework: source.framework,
+        templateId: source.templateId,
+      });
+
+      const serverEnv = getServerEnv();
+      const bucketName =
+        serverEnv.FIREBASE_STORAGE_BUCKET ?? getClientEnv().NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET;
+      const { bucket, mode } = await resolveStorageBackend(
+        getAdminStorage(),
+        bucketName,
+        createS3BucketFromConfig(serverEnv),
+      );
+      const blobDb = db as unknown as BlobDb;
+
+      try {
+        // Clone workspace files & builder state if present
+        const sourceFilesSnap = await db
+          .collection('projects')
+          .doc(projectId)
+          .collection('files')
+          .get();
+        let copiedBytes = 0;
+        const now = new Date().toISOString();
+
+        if (sourceFilesSnap.size > 0) {
+          const totalSourceBytes = sourceFilesSnap.docs.reduce(
+            (sum, snap) => sum + ((snap.data() as { sizeBytes?: number }).sizeBytes ?? 0),
+            0,
+          );
+          if (mode === 'firestore') {
+            try {
+              assertFirestoreProjectQuota(totalSourceBytes);
+            } catch (err) {
+              if (err instanceof BlobStoreError) {
+                throw new ProjectRepositoryError(err.message, err.status);
+              }
+              throw err;
+            }
+          }
+
+          for (const fileSnap of sourceFilesSnap.docs) {
+            lease.assertActive();
+            const fileData = fileSnap.data() as {
+              id: string;
+              path: string;
+              contentType: string;
+              sizeBytes: number;
+              sha256: string;
+              storagePath: string;
+              storageBackend?: BlobStorageBackend;
+            };
+            const nextStoragePath = buildVersionedProjectStoragePath(
+              user.uid,
+              duplicated.id,
+              fileData.path,
+            );
+            const copied = await copyProjectBlob({
+              db: blobDb,
+              bucket,
+              sourceProjectId: projectId,
+              sourceStoragePath: fileData.storagePath,
+              sourceBackend: fileData.storageBackend,
+              targetProjectId: duplicated.id,
+              targetStoragePath: nextStoragePath,
+              contentType: fileData.contentType,
+            }).catch((err) => {
+              if (err instanceof BlobStoreError) {
+                throw new ProjectRepositoryError(err.message, err.status);
+              }
+              return null;
+            });
+
+            if (!copied) {
+              continue;
+            }
+
+            copiedBytes += copied.sizeBytes;
+            await db
+              .collection('projects')
+              .doc(duplicated.id)
+              .collection('files')
+              .doc(fileData.id)
+              .set({
+                ...fileData,
+                projectId: duplicated.id,
+                deploymentId: null,
+                ownerId: user.uid,
+                storagePath: nextStoragePath,
+                storageBackend: copied.storageBackend,
+                publicUrl: null,
+                createdAt: now,
+                updatedAt: now,
+              });
+          }
+        }
+
+        // Revalidate transactionally that source did not transition to deleting while copying files
+        return await runProjectMutationTransaction({
+          db: txDb,
+          projectId,
+          uid: user.uid,
+          action: 'duplicated',
+          missingAsConflict: true,
+          createError: (message, status) => new ProjectRepositoryError(message, status),
+          mutate: async ({ tx }) => {
+            const duplicatedRef = cleanupDb.collection('projects').doc(duplicated.id);
+            const patch: Record<string, unknown> = { updatedAt: now };
+            if (copiedBytes > 0) patch.totalBytes = copiedBytes;
+            if (source.builderState) patch.builderState = source.builderState;
+            if (source.aiBlueprint) patch.aiBlueprint = structuredClone(source.aiBlueprint);
+            tx.set(duplicatedRef, patch, { merge: true });
+
+            if (copiedBytes > 0) {
+              const userRef = cleanupDb.collection('users').doc(user.uid);
+              tx.set(
+                userRef,
+                {
+                  storageUsed: user.storageUsed + copiedBytes,
+                  updatedAt: now,
+                },
+                { merge: true },
+              );
+            }
+
+            return {
+              ...duplicated,
+              totalBytes: copiedBytes > 0 ? copiedBytes : duplicated.totalBytes,
+              builderState: source.builderState ?? null,
+              aiBlueprint: source.aiBlueprint ? structuredClone(source.aiBlueprint) : null,
+              updatedAt: copiedBytes > 0 ? now : duplicated.updatedAt,
+            };
+          },
+        });
+      } catch (err) {
+        await executeSafeProjectDeletion({
+          db: cleanupDb,
+          bucket: bucket as unknown as CleanupBucket | null,
+          projectId: duplicated.id,
+          uid: user.uid,
+          slug: duplicated.slug,
+          recalculateUserQuota: true,
+        }).catch(() => undefined);
+        throw err;
+      }
+    },
+  );
 }
 
 export async function deleteProjectForOwner(projectId: string, uid: string): Promise<void> {
@@ -446,53 +551,25 @@ export async function deleteProjectForOwner(projectId: string, uid: string): Pro
     throw new ProjectRepositoryError('Forbidden.', 403);
   }
 
-  const [domainsSnap, deploymentsSnap, filesSnap, envSnap, analyticsSnap] = await Promise.all([
-    db.collection('domains').where('projectId', '==', projectId).get(),
-    db.collection('deployments').where('projectId', '==', projectId).get(),
-    projectRef.collection('files').get(),
-    projectRef.collection('env').get(),
-    db.collection('analytics').where('projectId', '==', projectId).get(),
-  ]);
-
-  const refsToDelete = [
-    projectRef,
-    db.collection('slugs').doc(existing.slug),
-    ...domainsSnap.docs.map((d) => d.ref),
-    ...deploymentsSnap.docs.map((d) => d.ref),
-    ...filesSnap.docs.map((d) => d.ref),
-    ...envSnap.docs.map((d) => d.ref),
-    ...analyticsSnap.docs.map((d) => d.ref),
-  ];
-
-  for (let i = 0; i < refsToDelete.length; i += 400) {
-    const batch = db.batch();
-    for (const ref of refsToDelete.slice(i, i + 400)) {
-      batch.delete(ref);
-    }
-    await batch.commit();
-  }
-
+  const serverEnv = getServerEnv();
   const bucketName =
-    getServerEnv().FIREBASE_STORAGE_BUCKET ?? getClientEnv().NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET;
+    serverEnv.FIREBASE_STORAGE_BUCKET ?? getClientEnv().NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET;
   const storage = getAdminStorage();
-  if (storage && bucketName) {
-    const bucket = storage.bucket(bucketName);
-    await Promise.all([
-      bucket.deleteFiles({ prefix: `users/${uid}/projects/${projectId}/` }).catch(() => undefined),
-      bucket.deleteFiles({ prefix: `sites/${existing.slug}/` }).catch(() => undefined),
-    ]);
-  }
+  const s3Bucket = createS3BucketFromConfig(serverEnv);
+  const bucket: CleanupBucket | null = s3Bucket
+    ? (s3Bucket as unknown as CleanupBucket)
+    : storage && bucketName
+      ? (storage.bucket(bucketName) as unknown as CleanupBucket)
+      : null;
 
-  const remainingProjectsSnap = await db.collection('projects').where('ownerId', '==', uid).get();
-  const updatedStorageUsed = remainingProjectsSnap.docs.reduce(
-    (sum, doc) => sum + ((doc.data() as { totalBytes?: number }).totalBytes ?? 0),
-    0,
-  );
-  await db.collection('users').doc(uid).set(
-    {
-      storageUsed: updatedStorageUsed,
-      updatedAt: new Date().toISOString(),
-    },
-    { merge: true },
-  );
+  await executeSafeProjectDeletion({
+    db: db as unknown as CleanupDb,
+    bucket,
+    projectId,
+    uid,
+    slug: existing.slug,
+    alreadyDeletingStartedAt: existing.deletingStartedAt ?? null,
+    recalculateUserQuota: true,
+    createError: (message, status) => new ProjectRepositoryError(message, status),
+  });
 }

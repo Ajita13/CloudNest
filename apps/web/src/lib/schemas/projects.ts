@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { aiProjectBlueprintSchema } from '@/lib/ai/blueprint-schema';
+import { aiSiteGenerationOptionsSchema } from '@/lib/ai/website-blueprint';
 import {
   githubRepoConfigSchema,
   projectFrameworkSchema,
@@ -17,6 +19,9 @@ export const createProjectInputSchema = z.object({
   sourceType: projectSourceTypeSchema,
   framework: projectFrameworkSchema.default('static'),
   templateId: z.string().trim().min(1).nullable().default(null),
+  aiPrompt: z.string().trim().max(1000).optional(),
+  aiOptions: aiSiteGenerationOptionsSchema.optional(),
+  aiBlueprint: aiProjectBlueprintSchema.nullable().optional(),
 });
 
 export type CreateProjectInput = z.infer<typeof createProjectInputSchema>;

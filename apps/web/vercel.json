@@ -1,15 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
-  "functions": {
-    "src/app/api/deploy/route.ts": {
-      "maxDuration": 60
-    },
-    "src/app/api/projects/[id]/files/upload/route.ts": {
-      "maxDuration": 60
-    },
-    "src/app/api/github/import/route.ts": {
-      "maxDuration": 60
-    }
-  }
+  "installCommand": "pnpm install --frozen-lockfile",
+  "buildCommand": "pnpm --filter @cloudnest/web build"
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Check, CreditCard, ShieldCheck } from 'lucide-react';
 import { ErrorState } from '@/components/shared/error-state';
 import { PageSkeleton } from '@/components/shared/page-skeleton';
@@ -58,6 +58,7 @@ function UsageMeter({
 
 export function BillingPanel() {
   const toast = useToast();
+  const router = useRouter();
   const searchParams = useSearchParams();
   const { refreshUser } = useAuth();
   const [usageData, setUsageData] = useState<ExtendedBillingUsage | null>(null);
@@ -88,6 +89,13 @@ export function BillingPanel() {
   }, [loadUsage]);
 
   useEffect(() => {
+    const cancelled = searchParams.get('checkout');
+    if (cancelled === 'cancelled') {
+      toast.info('Checkout cancelled. No charges were made.');
+      router.replace('/dashboard/settings?tab=billing', { scroll: false });
+      return;
+    }
+
     const sessionId = searchParams.get('session_id');
     const returnedPlan = searchParams.get('plan') as UserDoc['plan'] | null;
     if (!sessionId || !returnedPlan) return;
@@ -107,12 +115,90 @@ export function BillingPanel() {
         if (res.ok) {
           toast.success(`Plan upgraded to ${returnedPlan.toUpperCase()}!`);
           await Promise.all([refreshUser(), loadUsage()]);
+        } else {
+          toast.error('Stripe checkout session could not be verified.');
         }
       } catch {
         toast.error('Unable to verify Stripe checkout session.');
+      } finally {
+        router.replace('/dashboard/settings?tab=billing', { scroll: false });
       }
     })();
-  }, [loadUsage, refreshUser, searchParams, toast]);
+  }, [loadUsage, refreshUser, router, searchParams, toast]);
+
+  const openRazorpayModal = async (payload: {
+    keyId: string;
+    orderId: string;
+    amountInrPaise: number;
+    currency: string;
+    plan: UserDoc['plan'];
+  }) => {
+    await new Promise<void>((resolve, reject) => {
+      const w = window as Window & {
+        Razorpay?: new (opts: Record<string, unknown>) => { open(): void };
+      };
+      if (w.Razorpay) {
+        resolve();
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+      script.async = true;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error('Failed to load Razorpay Checkout script.'));
+      document.head.appendChild(script);
+    });
+
+    const w = window as Window & {
+      Razorpay?: new (opts: Record<string, unknown>) => { open(): void };
+    };
+    if (!w.Razorpay) {
+      throw new Error('Razorpay Checkout is unavailable on this host.');
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const instance = new w.Razorpay!({
+        key: payload.keyId,
+        amount: payload.amountInrPaise,
+        currency: payload.currency,
+        name: 'CloudNest',
+        description: `${payload.plan.toUpperCase()} Plan Subscription`,
+        order_id: payload.orderId,
+        handler: async (resp: {
+          razorpay_payment_id?: string;
+          razorpay_order_id?: string;
+          razorpay_signature?: string;
+        }) => {
+          try {
+            const verifyRes = await fetch('/api/billing/verify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                plan: payload.plan,
+                provider: 'razorpay',
+                orderId: resp.razorpay_order_id ?? payload.orderId,
+                paymentId: resp.razorpay_payment_id,
+                signature: resp.razorpay_signature,
+              }),
+            });
+            const verifyJson = (await verifyRes.json()) as { error?: string };
+            if (!verifyRes.ok) {
+              throw new Error(verifyJson.error ?? 'Payment verification failed.');
+            }
+            toast.success(`Plan upgraded to ${payload.plan.toUpperCase()}!`);
+            await Promise.all([refreshUser(), loadUsage()]);
+            resolve();
+          } catch (err) {
+            reject(err instanceof Error ? err : new Error('Payment verification failed.'));
+          }
+        },
+        modal: {
+          ondismiss: () => resolve(),
+        },
+      });
+      instance.open();
+    });
+  };
 
   const handleSelectPlan = async (targetPlan: UserDoc['plan']) => {
     setBusyPlan(targetPlan);
@@ -126,6 +212,11 @@ export function BillingPanel() {
       const data = (await res.json()) as {
         mode?: 'instant' | 'redirect' | 'razorpay';
         checkoutUrl?: string;
+        keyId?: string;
+        orderId?: string;
+        amountInrPaise?: number;
+        currency?: string;
+        plan?: UserDoc['plan'];
         error?: string;
       };
 
@@ -141,6 +232,23 @@ export function BillingPanel() {
 
       if (data.mode === 'redirect' && data.checkoutUrl) {
         window.location.href = data.checkoutUrl;
+        return;
+      }
+
+      if (
+        data.mode === 'razorpay' &&
+        data.keyId &&
+        data.orderId &&
+        typeof data.amountInrPaise === 'number' &&
+        data.currency
+      ) {
+        await openRazorpayModal({
+          keyId: data.keyId,
+          orderId: data.orderId,
+          amountInrPaise: data.amountInrPaise,
+          currency: data.currency,
+          plan: data.plan ?? targetPlan,
+        });
         return;
       }
 

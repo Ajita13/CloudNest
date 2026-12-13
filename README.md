@@ -1,8 +1,8 @@
 # CloudNest — Full-Stack Static Hosting & Deployment Platform
 
-**CloudNest** is a multi-tenant static web hosting and deployment platform built with **Next.js 14 (App Router)**, **Firebase Authentication / Cloud Firestore / Firebase Storage**, **Zustand + Monaco Editor**, and a server-side **Google Gemini Deployment Assistant**.
+**CloudNest** is a multi-tenant static web hosting and deployment platform built with **Next.js 14 (App Router)**, **Firebase Authentication / Cloud Firestore (plus optional Firebase Storage)**, **Zustand + Monaco Editor**, and server-side **Google Gemini AI workflows**.
 
-Users can create projects from scratch, upload static assets or validated `.zip` bundles (with pre-decompression zip-bomb protection and direct-to-Storage staging for archives up to 50 MB), author sites in a visual block builder + Monaco code workspace, deploy one-click curated templates, import static repositories from GitHub with push webhooks, verify custom domains against real DNS records, monitor visit analytics, and diagnose failed deployments using Gemini AI with automatic secret redaction.
+Users can create projects from scratch or via an **AI Website Generator**, author multi-page sites in a **Visual Block Builder** + Monaco code workspace, upload static assets or validated `.zip` bundles (with pre-decompression zip-bomb protection), deploy immutable versioned snapshots (via Firebase Storage or automatic zero-Blaze-billing **Firestore Blob Store fallback**), collect & triage **visitor form leads with CSV export**, import GitHub repositories, verify custom domains against real DNS records, authenticate CI scripts with **scoped Personal API Keys**, monitor privacy-first analytics, and diagnose failed deployments using Gemini AI.
 
 ---
 
@@ -10,6 +10,7 @@ Users can create projects from scratch, upload static assets or validated `.zip`
 
 - [Aim, Problem & Solution](#aim-problem--solution)
 - [Core Features](#core-features)
+- [Detailed Guides & Architecture Diagrams](#detailed-guides--architecture-diagrams)
 - [System Architecture](#system-architecture)
 - [End-to-End Deployment Workflow](#end-to-end-deployment-workflow)
 - [Tech Stack](#tech-stack)
@@ -55,8 +56,36 @@ Users can create projects from scratch, upload static assets or validated `.zip`
    - Custom domain verification using Node `dns.promises` (`resolveCname` / `resolveTxt` / `resolve4`) against configurable `CUSTOM_DOMAIN_CNAME_TARGET` (default `cname.vercel-dns.com`) and `CUSTOM_DOMAIN_A_RECORD` (`76.76.21.21`), plus a real `3s` HTTPS probe (`https://<hostname>`) before marking `sslStatus: "active"` (otherwise `"pending"`).
    - Edge middleware custom hostname and wildcard `<slug>.<rootDomain>` rewriting to `/s/<slug>`.
    - Real visit analytics (`/api/track` + injected tracker beacon with daily rotating SHA-256 visitor hash) visualized with Recharts.
-6. **Backend AI Deployment Assistant (Google Gemini)**
-   - On failed deployments, `POST /api/deployments/[id]/assist` verifies session + project ownership, redacts secrets/tokens/keys/local paths via `sanitizeLogTextForAi`, enforces per-user (`10/hr`) and IP (`15/hr`) rate limits, and calls Google Gemini (`gemini-2.5-flash-lite` by default via `GEMINI_MODEL`). Returns `503` cleanly if `GEMINI_API_KEY` is unconfigured.
+6. **Backend AI Workflows (Google Gemini)**
+   - **AI Website Generator (`POST /api/ai/generate-site`):** Converts a project title and natural-language brief into a complete structured multi-section `BuilderDocument` (with interactive navigation, contact/reservation forms, lightbox galleries, and domain-specific deterministic fallbacks when `GEMINI_API_KEY` is absent).
+   - **AI Deployment Assistant (`POST /api/deployments/[id]/assist`):** On failed deployments, verifies session + project ownership, redacts secrets/tokens/keys/local paths via `sanitizeLogTextForAi`, enforces per-user (`10/hr`) and IP (`15/hr`) rate limits, and calls Google Gemini (`gemini-2.5-flash-lite` by default via `GEMINI_MODEL`). Returns `503` cleanly if `GEMINI_API_KEY` is unconfigured.
+7. **Public Form Submissions, Anti-Spam & Leads Inbox**
+   - Deployed websites serve signed HMAC `cloudnest-form-token` sessions with `< 800ms` bot-speed detection, `_cn_hp_trap` autofill-resistant honeypot checks, URL/link-stuffing heuristics, and per-IP+slug rate limiting at `POST /api/forms/submit`.
+   - Valid leads persist with `status: 'pending_review'` in Firestore and surface in the **Form Leads** project workspace tab (`/api/projects/[id]/submissions`) with search, status filters (`pending_review`, `reviewed`, `archived`), pagination, and RFC-4180 formula-safe CSV export.
+8. **Zero-Blaze Storage Priority (MinIO S3 / GCS / Firestore Blob Store) & 8-State Async Worker**
+   - Supports optional **MinIO S3-compatible object storage** (`S3BlobBucket` signed via AWS SigV4), GCS when provisioned, and automatic ₹0-budget **Firestore Blob Store fallback** (`projects/{id}/blobs`, `deployments/{id}/blobs`, enforcing `700 KB/file` and `4 MB/project` caps).
+   - Background `@cloudnest/worker` + Firestore `build_jobs` queue executes an 8-state build pipeline (`QUEUED -> PROCESSING -> BUILDING -> VALIDATING -> DEPLOYING -> PUBLISHED / FAILED / CANCELLED`) with `idempotencyKey` deduplication, cancellation, worker crash lease reclamation, isolated temporary workspace validation, **Compare Versions** file diffs, and Nginx hosting (`http://localhost:8080/s/<slug>`).
+   - General-purpose **AI Website Generator** supports 12 website categories (`portfolio`, `restaurant`, `ecommerce`, `education`, `healthcare`, `travel`, `business`, `saas`, `event`, `photography`, `personal`, `general`), multi-page compilation, interactive ecommerce demo bag enquiry, Full-Page Preview modal, and single-section AI rewriting.
+   - Users can issue SHA-256 hashed `cn_live_*` Personal API Keys (`read`, `deploy`, `full` scopes) in Settings to authenticate programmatic `Authorization: Bearer` / `x-api-key` requests.
+
+---
+
+## Detailed Guides & Architecture Diagrams
+
+- [Architecture Overview & Mermaid Diagrams](docs/architecture.md)
+- [Deployment & 8-State Build Workflow](docs/deployment-workflow.md)
+- [Security Architecture & Hardening](docs/security.md)
+- [Automated Testing & Verification Scenarios](docs/testing.md)
+- [HTTP API Reference](docs/api-documentation.md)
+- [Local Setup (Direct pnpm & Docker Compose + MinIO)](docs/local-setup.md)
+
+---
+
+## Screenshots
+
+| Landing & Marketing Showcase                       | Dashboard Workspace Overview                           | Live Deployed Site (`Saffron & Ember`)                       |
+| -------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------ |
+| ![CloudNest Landing](docs/screenshots/landing.png) | ![CloudNest Dashboard](docs/screenshots/dashboard.png) | ![Saffron & Ember Live Site](docs/screenshots/live-site.png) |
 
 ---
 
@@ -124,17 +153,19 @@ flowchart TD
 
 All mutation endpoints enforce CSRF origin verification (`verifyCsrfOrigin`), rate limiting, Zod validation, and `httpOnly` session authentication (except webhooks verifying `X-Hub-Signature-256` and `/api/track` / `/api/domains/resolve`).
 
-| Group                   | Endpoints                                                                                                                                                                                    | Purpose                                                                                                            |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| **Auth & Account**      | `POST /api/auth/session`, `DELETE /api/auth/session`, `GET /api/auth/me`, `POST /api/account`                                                                                                | Mint/clear session cookie, read session user + quotas, cascade delete account                                      |
-| **Projects**            | `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/[id]`, `POST /api/projects/[id]/duplicate`, `GET /api/projects/check-slug`                                                         | CRUD projects, duplicate with quota checks, slug availability                                                      |
-| **Files & Staging**     | `GET /api/files`, `GET /api/projects/[id]/files`, `POST /api/projects/[id]/files/upload`, `GET/DELETE /api/projects/[id]/files/[fileId]`, `GET /api/projects/[id]/files/preview/[[...path]]` | Cross-project file listing, multipart + Storage-staged `.zip`/asset ingestion, safe previews                       |
-| **Builder & Env**       | `GET/PATCH /api/projects/[id]/builder`, `POST /api/projects/[id]/builder/export`, `GET/POST /api/projects/[id]/env`, `DELETE /api/projects/[id]/env/[varId]`                                 | Visual builder persistence/compile, AES-256-GCM encrypted env vars                                                 |
-| **Deployments & AI**    | `GET /api/deployments`, `POST /api/deploy`, `GET/DELETE /api/deployments/[id]`, `POST /api/deployments/[id]/rollback`, `POST /api/deployments/[id]/assist`                                   | Snapshot deployment, version rollback, backend Gemini failure diagnosis                                            |
-| **Templates**           | `GET /api/templates`, `POST /api/templates/[id]/clone`, `GET /api/templates/[id]/preview/[[...path]]`                                                                                        | Built-in template listing, one-click deploy/clone, live preview                                                    |
-| **GitHub**              | `GET /api/github/connect`, `GET /api/github/callback`, `GET /api/github/status`, `GET /api/github/repos`, `GET /api/github/branches`, `POST /api/github/import`, `POST /api/webhooks/github` | OAuth repo access, static archive import, signed `push` webhook auto-deploy                                        |
-| **Domains & Analytics** | `GET/POST /api/domains`, `DELETE /api/domains/[domainId]`, `POST /api/domains/verify`, `GET /api/domains/resolve`, `GET /api/analytics`, `POST /api/track`                                   | DNS/TLS verification, Edge custom-host resolution, anonymized visit analytics                                      |
-| **Settings & Health**   | `PATCH /api/settings/profile`, `GET/POST /api/settings/api-keys`, `DELETE /api/settings/api-keys/[keyId]`, `GET /api/billing/usage`, `POST /api/billing/checkout`, `GET /api/health`         | User settings, API keys, usage/plan limits (`checkout` returns `501` unless real gateway keys exist), health check |
+| Group                   | Endpoints                                                                                                                                                                                                                              | Purpose                                                                                                                   |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| **Auth & Account**      | `POST/DELETE /api/auth/session`, `GET /api/auth/me`, `DELETE /api/account`, `GET/POST /api/settings/security`                                                                                                                          | Mint/clear `httpOnly` session cookie, Bearer API key auth fallback, revoke sessions, cascade delete account               |
+| **Dashboard & Feed**    | `GET /api/dashboard/overview`, `GET /api/activity`, `GET/PATCH/DELETE /api/notifications`                                                                                                                                              | Live counters & feeds, audit trail, alert preferences and read/clear management                                           |
+| **Projects**            | `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/[id]`, `POST /api/projects/[id]/duplicate`, `GET /api/projects/check-slug`                                                                                                   | CRUD projects, duplicate with quota & blob copy, slug availability                                                        |
+| **Files & Staging**     | `GET /api/files`, `GET/POST /api/projects/[id]/files`, `POST /api/projects/[id]/files/upload`, `GET/PATCH/DELETE /api/projects/[id]/files/[fileId]`, `GET /api/projects/[id]/files/preview/[[...path]]`                                | Cross-project file listing, multipart + Storage/Firestore `.zip`/asset ingestion, Monaco save, rename/move, safe previews |
+| **Builder, AI & Forms** | `PUT /api/projects/[id]/builder`, `POST /api/projects/[id]/builder/export`, `POST /api/ai/generate-site`, `POST /api/forms/submit`, `GET /api/projects/[id]/submissions`, `PATCH/DELETE /api/projects/[id]/submissions/[submissionId]` | Visual builder persistence/compile, AI site generator, signed anti-spam public form endpoint, owner lead triage + inbox   |
+| **Environment Vars**    | `GET/POST /api/projects/[id]/env`, `GET/DELETE /api/projects/[id]/env/[varId]`                                                                                                                                                         | AES-256-GCM encrypted project secrets with masked listing & on-demand reveal                                              |
+| **Deployments & AI**    | `GET /api/deployments`, `POST /api/deploy`, `GET/DELETE /api/deployments/[id]`, `POST /api/deployments/[id]/rollback`, `POST /api/deployments/[id]/assist`, `GET /s/[slug]/[[...path]]`                                                | Versioned snapshot deployment, rollback, sanitized Gemini failure diagnosis, live static site serving                     |
+| **Templates**           | `GET /api/templates`, `POST /api/templates/[id]/clone`, `GET /api/templates/[id]/preview/[[...path]]`                                                                                                                                  | Built-in template listing, one-click deploy/clone, live preview                                                           |
+| **GitHub**              | `GET /api/github/connect`, `GET /api/github/callback`, `GET /api/github/status`, `GET /api/github/repos`, `GET /api/github/branches`, `POST /api/github/import`, `POST /api/webhooks/github`                                           | OAuth repo access, static archive import, signed `push` webhook auto-deploy                                               |
+| **Domains & Analytics** | `GET/POST /api/domains`, `PATCH/DELETE /api/domains/[domainId]`, `POST /api/domains/verify`, `GET /api/domains/resolve`, `GET /api/analytics`, `POST /api/track`                                                                       | DNS/TLS verification, primary toggle, Edge custom-host resolution, anonymized visit analytics                             |
+| **Settings & Health**   | `PATCH /api/settings/profile`, `GET/POST /api/settings/api-keys`, `DELETE /api/settings/api-keys/[keyId]`, `GET /api/billing/usage`, `POST /api/billing/checkout`, `POST /api/billing/verify`, `GET /api/health`                       | User settings, scoped Personal API tokens (`cn_live_*`), quota & Stripe/Razorpay checkout/verify, readiness health check  |
 
 ---
 
@@ -154,37 +185,45 @@ cp apps/web/.env.example apps/web/.env.local
 
 Fill in `apps/web/.env.local` (never commit `.env.local`):
 
-| Variable                      | Required   | Description                                                                                                                      |
-| ----------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `NEXT_PUBLIC_APP_URL`         | Yes        | Dashboard origin (`http://localhost:3000` locally)                                                                               |
-| `NEXT_PUBLIC_ROOT_DOMAIN`     | Yes        | Root domain for wildcard subdomains (`cloudnest.app`)                                                                            |
-| `NEXT_PUBLIC_SITES_ORIGIN`    | Prod / Opt | Dedicated origin solely for `/s/<slug>` user sites (e.g. `https://sites.yourdomain.com`)                                         |
-| `CUSTOM_DOMAIN_CNAME_TARGET`  | Optional   | Expected CNAME target shown & verified for custom domains (default `cname.vercel-dns.com`)                                       |
-| `CUSTOM_DOMAIN_A_RECORD`      | Optional   | Expected apex A-record IP (default `76.76.21.21`)                                                                                |
-| `NEXT_PUBLIC_FIREBASE_*`      | Yes        | Firebase Web SDK keys (`API_KEY`, `AUTH_DOMAIN`, `PROJECT_ID`, `STORAGE_BUCKET`, `MESSAGING_SENDER_ID`, `APP_ID`)                |
-| `FIREBASE_ADMIN_*`            | Yes        | Service account credentials (`PROJECT_ID`, `CLIENT_EMAIL`, `PRIVATE_KEY` or `SERVICE_ACCOUNT_BASE64`, `FIREBASE_STORAGE_BUCKET`) |
-| `ENV_ENCRYPTION_KEY`          | Yes (Prod) | Secret (`>= 16` chars, 64-char hex recommended) for AES-256-GCM env/OAuth encryption                                             |
-| `GEMINI_API_KEY`              | Optional   | Google AI Studio free-tier API key for AI Deployment Assistant                                                                   |
-| `GEMINI_MODEL`                | Optional   | Gemini model ID (default: `gemini-2.5-flash-lite`)                                                                               |
-| `GITHUB_CLIENT_ID` / `SECRET` | Optional   | GitHub OAuth App credentials for GitHub repository import                                                                        |
-| `GITHUB_WEBHOOK_SECRET`       | Optional   | HMAC secret for `/api/webhooks/github` push triggers                                                                             |
+| Variable                           | Required   | Description                                                                                                                                              |
+| ---------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NEXT_PUBLIC_APP_URL`              | Yes        | Dashboard origin (`http://localhost:3000` locally)                                                                                                       |
+| `NEXT_PUBLIC_ROOT_DOMAIN`          | Yes        | Root domain for wildcard subdomains (`cloudnest.app`)                                                                                                    |
+| `NEXT_PUBLIC_SITES_ORIGIN`         | Prod / Opt | Dedicated origin solely for `/s/<slug>` user sites (e.g. `https://sites.yourdomain.com`)                                                                 |
+| `CUSTOM_DOMAIN_CNAME_TARGET`       | Optional   | Expected CNAME target shown & verified for custom domains (default `cname.vercel-dns.com`)                                                               |
+| `CUSTOM_DOMAIN_A_RECORD`           | Optional   | Expected apex A-record IP (default `76.76.21.21`)                                                                                                        |
+| `NEXT_PUBLIC_FIREBASE_*`           | Yes        | Firebase Web SDK keys (`API_KEY`, `AUTH_DOMAIN`, `PROJECT_ID`, `STORAGE_BUCKET`, `MESSAGING_SENDER_ID`, `APP_ID`)                                        |
+| `FIREBASE_ADMIN_*`                 | Yes        | Service account credentials (`PROJECT_ID`, `CLIENT_EMAIL`, `PRIVATE_KEY` or `FIREBASE_ADMIN_SERVICE_ACCOUNT_BASE64`, optional `FIREBASE_STORAGE_BUCKET`) |
+| `SESSION_COOKIE_*`                 | Optional   | `SESSION_COOKIE_NAME` (default `cloudnest_session`) and `SESSION_COOKIE_MAX_AGE_DAYS` (default `5`)                                                      |
+| `ENV_ENCRYPTION_KEY`               | Yes (Prod) | Secret (`>= 16` chars, 64-char hex recommended) for AES-256-GCM env/OAuth encryption & form token signing                                                |
+| `GEMINI_API_KEY`                   | Optional   | Google AI Studio free-tier API key for AI Website Generator & Deployment Assistant                                                                       |
+| `GEMINI_MODEL`                     | Optional   | Gemini model ID (default: `gemini-2.5-flash-lite`)                                                                                                       |
+| `GITHUB_TOKEN`                     | Optional   | Fallback GitHub PAT for public repository reads when OAuth is not used                                                                                   |
+| `GITHUB_CLIENT_ID` / `SECRET`      | Optional   | GitHub OAuth App credentials for GitHub repository import                                                                                                |
+| `GITHUB_WEBHOOK_SECRET`            | Optional   | HMAC secret for `/api/webhooks/github` push triggers                                                                                                     |
+| `STRIPE_SECRET_KEY` / `RAZORPAY_*` | Optional   | Test-mode Stripe (`STRIPE_SECRET_KEY`) or Razorpay (`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`) checkout credentials                                       |
 
-### 3. Run Locally & Verify
+### 3. Run Locally, Seed Demo Data & Verify
 
 ```bash
 # Development server (http://localhost:3000)
 pnpm --filter @cloudnest/web dev
 
-# Seed curated templates to Firestore/Storage (run once)
+# Seed realistic Firestore demo project + lead sample (works without Blaze Storage; pass --clean to remove)
+pnpm --filter @cloudnest/web seed:demo
+
+# Seed curated templates to Firestore/Storage when Firebase Storage bucket is enabled (run once)
 pnpm --filter @cloudnest/web seed:templates
 
-# Quality checks (run cleanly before committing)
+# Quality checks (run automatically in .github/workflows/ci.yml)
 pnpm --filter @cloudnest/web lint
 pnpm --filter @cloudnest/web typecheck
 pnpm --filter @cloudnest/web test
 pnpm --filter @cloudnest/web build
 pnpm --filter @cloudnest/web test:e2e
 ```
+
+**Live Demo Link:** Local demo verified at `http://localhost:3000` (example deployed site: `http://localhost:3000/s/saffron-ember-bistro`). Production Vercel deployment requires linking this repo to a Vercel project using [apps/web/vercel.json](apps/web/vercel.json) and your own Firebase + domain environment variables.
 
 ---
 
@@ -194,12 +233,12 @@ CloudNest is designed for **Option A**: **two Vercel domains pointing to the sam
 
 ### Step 1: Deploy Firebase Rules & Auth Providers
 
-1. Install Firebase CLI if needed (`npm i -g firebase-tools`) and sign in:
+1. Install Firebase CLI if needed (`npm i -g firebase-tools`) and sign in (run from the **repository root**, where `firebase.json` resides):
    ```bash
    firebase login
    firebase use <your-firebase-project-id>
-   cd apps/web
-   firebase deploy --only firestore:rules,firestore:indexes,storage
+   firebase deploy --only firestore:rules,firestore:indexes
+   # Include `,storage` above if Firebase Storage bucket is enabled on your project
    ```
 2. In **Firebase Console -> Authentication -> Sign-in method**:
    - Ensure **Email/Password** and **Google** are enabled.
@@ -297,6 +336,6 @@ CloudNest is designed for **Option A**: **two Vercel domains pointing to the sam
 
 ## Resume Bullets
 
-- **Built and security-hardened a multi-tenant static hosting platform (Next.js 14, Firebase Auth/Firestore/Storage)** enforcing owner-scoped Firestore/Storage security rules, CSRF + Edge JWT guards, origin separation between SaaS APIs and hosted sites, AES-256-GCM secret encryption with key-rotation fallback, and automated cleanup of deployment bundles (`sites/{slug}/v{n}`) verified across `25` Vitest unit specs and Playwright security checks.
-- **Engineered a resilient upload & versioned deployment pipeline for serverless environments** featuring pre-decompression zip-bomb (`>100:1` ratio) and executable filtering, direct-to-Storage staging bypassing Vercel's `4.5 MB` body cap for archives up to `50 MB`, immutable deployment snapshots with one-click version rollback, DNS/HTTPS custom domain verification, and privacy-hashed visit analytics.
-- **Integrated a backend-only Google Gemini AI Deployment Assistant (`gemini-2.5-flash-lite`)** with owner authorization, per-user (`10/hr`) and IP (`15/hr`) sliding-window rate limiting, and regex-based log redaction stripping PEM keys, JWTs, API tokens, and local paths prior to inference.
+- **Built and security-hardened a multi-tenant static hosting platform (Next.js 14, Firebase Auth/Firestore, TypeScript)** enforcing owner-scoped Firestore/Storage security rules, CSRF + Edge JWT guards, Personal API key Bearer scopes, origin separation between SaaS APIs and hosted sites, AES-256-GCM secret encryption, and automated project cleanup verified across `8` Vitest suites (`77` unit/integration tests) and GitHub Actions CI.
+- **Engineered a resilient upload, Firestore Blob Store fallback, & versioned deployment pipeline** featuring pre-decompression zip-bomb (`>100:1` ratio) filtering, dual Storage/Firestore persistence (zero Blaze billing required), immutable deployment snapshots with rollback, DNS/HTTPS custom domain verification, CSV-exportable visit analytics, and signed anti-spam public form leads inbox.
+- **Integrated server-side Google Gemini AI workflows (`gemini-2.5-flash-lite`)** powering both an end-to-end multi-section AI Website Generator and a redacted-log Deployment Assistant with per-user (`10/hr`) and IP (`15/hr`) sliding-window rate limiting.

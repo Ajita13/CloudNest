@@ -82,7 +82,9 @@ export function isBlockedOnUserSiteOrigin(pathname: string): boolean {
   }
 
   if (pathname.startsWith('/api/')) {
-    return pathname !== '/api/track' && pathname !== '/api/health';
+    return (
+      pathname !== '/api/track' && pathname !== '/api/health' && pathname !== '/api/forms/submit'
+    );
   }
 
   return false;

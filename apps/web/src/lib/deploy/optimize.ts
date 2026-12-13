@@ -30,11 +30,12 @@ export function minifyHtml(input: string): string {
   );
 }
 
-/** Minifies CSS by stripping comments and collapsing redundant whitespace. */
+/** Minifies CSS by stripping comments and collapsing redundant whitespace without breaking calc() or pseudo selectors. */
 export function minifyCss(input: string): string {
   return input
     .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\s*([{};:,>~+])\s*/g, '$1')
+    .replace(/\s*([{};,>])\s*/g, '$1')
+    .replace(/:\s+/g, ':')
     .replace(/;}/g, '}')
     .replace(/\s{2,}/g, ' ')
     .trim();

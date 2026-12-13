@@ -1,3 +1,4 @@
+import { DEFAULT_TECHNICAL_SKILLS } from '@/lib/builder/skills';
 import type {
   BuilderBlock,
   BuilderBlockStyle,
@@ -40,9 +41,9 @@ export const BUILDER_LIBRARY_ITEMS: LibraryComponentMeta[] = [
   },
   {
     type: 'features',
-    label: 'Features',
+    label: 'Technical Skills',
     category: 'Sections',
-    description: '3-column capability cards',
+    description: 'Responsive skill cards with optional icons',
   },
   {
     type: 'pricing',
@@ -73,6 +74,12 @@ export const BUILDER_LIBRARY_ITEMS: LibraryComponentMeta[] = [
   { type: 'text', label: 'Text', category: 'Elements', description: 'Heading & rich paragraph' },
   { type: 'image', label: 'Image', category: 'Elements', description: 'Responsive media frame' },
   { type: 'button', label: 'Button', category: 'Elements', description: 'Standalone gradient CTA' },
+  {
+    type: 'app_portal',
+    label: 'Full-Stack App Portal',
+    category: 'Sections',
+    description: 'Search, CRUD workflows & Admin desk',
+  },
 ];
 
 export function createDefaultBlock(type: BuilderBlockType): BuilderBlock {
@@ -117,22 +124,9 @@ export function createDefaultBlock(type: BuilderBlockType): BuilderBlock {
         type,
         style: { ...DEFAULT_STYLE },
         props: {
-          heading: 'Crafted for speed and clarity',
-          subheading: 'Everything your visitors need, zero bloat.',
-          items: [
-            {
-              title: 'Instant Global Delivery',
-              description: 'Clean static HTML & CSS hosted with zero server cold starts.',
-            },
-            {
-              title: 'Responsive by Default',
-              description: 'Layouts adapt seamlessly from widescreen monitors to mobile phones.',
-            },
-            {
-              title: 'SEO Optimized',
-              description: 'Custom meta titles, descriptions, and Open Graph tags per page.',
-            },
-          ],
+          heading: 'Technical Skills',
+          subheading: 'Core languages, tools, and cloud technologies I build with.',
+          items: DEFAULT_TECHNICAL_SKILLS.map((item) => ({ ...item })),
         },
       };
     case 'pricing':
@@ -274,6 +268,25 @@ export function createDefaultBlock(type: BuilderBlockType): BuilderBlock {
           variant: 'primary',
         },
       };
+    case 'app_portal':
+      return {
+        id,
+        type: 'app_portal',
+        style: { ...DEFAULT_STYLE },
+        props: {
+          title: 'Connected Application Workspace',
+          catalogEntity: 'items',
+          catalogLabel: 'Catalog Items',
+          submissionEntity: 'requests',
+          submissionLabel: 'Submitted Requests',
+          actionButtonLabel: 'Select',
+          submissionFormHeading: 'Submit Request',
+          workflowStatuses: ['Pending', 'Confirmed', 'Completed'],
+          supportsCoupons: false,
+          seedCatalog: [],
+          initialMode: 'user',
+        },
+      };
     case 'section':
     default:
       return {
@@ -293,13 +306,13 @@ export function createInitialBuilderDocument(projectName = 'My CloudNest Site'):
   return {
     version: 1,
     theme: {
-      primaryColor: '#3B82F6',
-      accentColor: '#8B5CF6',
-      backgroundColor: '#06091A',
-      surfaceColor: '#0F172A',
-      textColor: '#F8FAFC',
+      primaryColor: '#E5142B',
+      accentColor: '#C20F23',
+      backgroundColor: '#0B0B0E',
+      surfaceColor: '#101014',
+      textColor: '#FFFFFF',
       fontFamily: 'inter',
-      borderRadius: '2xl',
+      borderRadius: 'xl',
       mode: 'dark',
     },
     pages: [

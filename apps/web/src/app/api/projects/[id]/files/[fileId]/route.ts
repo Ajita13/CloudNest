@@ -8,6 +8,7 @@ import {
 } from '@/lib/firebase/files';
 import { ProjectRepositoryError } from '@/lib/firebase/projects';
 import { getAuthenticatedUser } from '@/lib/firebase/session';
+import { InvalidJsonBodyError, parseJsonBody } from '@/lib/http/request-json';
 
 export const dynamic = 'force-dynamic';
 
@@ -53,13 +54,13 @@ export async function GET(request: Request, context: { params: { id: string; fil
 }
 
 export async function PATCH(request: Request, context: { params: { id: string; fileId: string } }) {
-  const user = await getAuthenticatedUser();
+  const user = await getAuthenticatedUser('deploy');
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   try {
-    const body = (await request.json()) as unknown;
+    const body = await parseJsonBody(request);
     const parsed = patchFileSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -86,7 +87,7 @@ export async function PATCH(request: Request, context: { params: { id: string; f
     );
     return NextResponse.json({ file: moved });
   } catch (err: unknown) {
-    if (err instanceof ProjectRepositoryError) {
+    if (err instanceof InvalidJsonBodyError || err instanceof ProjectRepositoryError) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }
     return NextResponse.json({ error: 'Failed to update file.' }, { status: 500 });

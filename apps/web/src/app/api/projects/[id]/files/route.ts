@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { listProjectFiles, uploadProjectFiles } from '@/lib/firebase/files';
 import { ProjectRepositoryError } from '@/lib/firebase/projects';
 import { getAuthenticatedUser } from '@/lib/firebase/session';
+import { InvalidJsonBodyError, parseJsonBody } from '@/lib/http/request-json';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,13 +30,13 @@ export async function GET(_request: Request, context: { params: { id: string } }
 }
 
 export async function POST(request: Request, context: { params: { id: string } }) {
-  const user = await getAuthenticatedUser();
+  const user = await getAuthenticatedUser('deploy');
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   try {
-    const body = (await request.json()) as unknown;
+    const body = await parseJsonBody(request);
     const parsed = createFileSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -61,7 +62,7 @@ export async function POST(request: Request, context: { params: { id: string } }
       { status: 201 },
     );
   } catch (err: unknown) {
-    if (err instanceof ProjectRepositoryError) {
+    if (err instanceof InvalidJsonBodyError || err instanceof ProjectRepositoryError) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }
     return NextResponse.json({ error: 'Failed to create file.' }, { status: 500 });

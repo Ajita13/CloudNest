@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
 import { serveLiveSiteAsset } from '@/lib/firebase/deployments';
 import { injectTrackingScript } from '@/lib/analytics/tracker-script';
+import {
+  computeLiveSiteBaseHref,
+  injectLiveHtmlBaseHref,
+  injectLiveSiteMeta,
+} from '@/lib/deploy/live-html';
+import { issuePublicFormToken } from '@/lib/security/form-token';
 import { buildSiteSecurityHeaders } from '@/lib/security/headers';
 
 export const dynamic = 'force-dynamic';
@@ -39,7 +45,7 @@ function buildCustom404Html(slug: string, requestedPath: string): string {
 
 /** Serves the active deployed site version at /s/<slug>[[...path]] with MIME types & caching. */
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: { slug: string; path?: string[] } },
 ) {
   const pathSegments = context.params.path ?? [];
@@ -60,12 +66,31 @@ export async function GET(
   const appOrigin = process.env.NEXT_PUBLIC_SITES_ORIGIN
     ? process.env.NEXT_PUBLIC_APP_URL
     : undefined;
-  const bodyBytes = isHtmlAsset
-    ? Buffer.from(
-        injectTrackingScript(asset.buffer.toString('utf-8'), context.params.slug, appOrigin),
-        'utf-8',
-      )
-    : asset.buffer;
+
+  let bodyBytes: Buffer = asset.buffer;
+  if (isHtmlAsset) {
+    const mountRoot = request.headers.get('x-cloudnest-mount-root');
+    const publicPathname =
+      request.headers.get('x-cloudnest-public-pathname') || new URL(request.url).pathname;
+    const baseHref = computeLiveSiteBaseHref({
+      slug: context.params.slug,
+      resolvedPath: asset.resolvedPath,
+      mountRoot,
+    });
+    const cleanAppOrigin = appOrigin?.trim().replace(/\/+$/, '');
+    const formEndpoint = cleanAppOrigin
+      ? `${cleanAppOrigin}/api/forms/submit`
+      : '/api/forms/submit';
+    const formToken = issuePublicFormToken(context.params.slug);
+    const htmlWithBase = injectLiveSiteMeta(
+      injectLiveHtmlBaseHref(asset.buffer.toString('utf-8'), baseHref, publicPathname),
+      { slug: context.params.slug, formEndpoint, formToken },
+    );
+    bodyBytes = Buffer.from(
+      injectTrackingScript(htmlWithBase, context.params.slug, appOrigin),
+      'utf-8',
+    );
+  }
 
   const siteHeaders = isHtmlAsset
     ? buildSiteSecurityHeaders({ isPreviewIframe: false })
@@ -76,6 +101,7 @@ export async function GET(
     headers: {
       'Content-Type': asset.contentType,
       'Cache-Control': asset.cacheControl,
+      ETag: `"v${asset.version}"`,
       'X-CloudNest-Version': `v${asset.version}`,
       ...siteHeaders,
     },

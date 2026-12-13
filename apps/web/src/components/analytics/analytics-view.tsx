@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useState } from 'react';
 import {
   Activity,
   BarChart3,
+  Download,
   Eye,
   Globe2,
   Link2,
@@ -32,6 +33,7 @@ import { PageSkeleton } from '@/components/shared/page-skeleton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { downloadCsvFile } from '@/lib/utils/csv';
 import type {
   AnalyticsBreakdownItem,
   AnalyticsProjectOption,
@@ -260,6 +262,47 @@ export function AnalyticsView({ projectId }: AnalyticsViewProps) {
             aria-label="Refresh analytics"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!report || !hasTraffic}
+            onClick={() => {
+              if (!report) return;
+              const rows: Array<Array<string | number>> = [
+                ...report.timeSeries.map((pt) => [
+                  'Timeline',
+                  pt.dateKey,
+                  pt.label,
+                  pt.pageviews,
+                  pt.visitors,
+                ]),
+                ...report.topPages.map((pg) => [
+                  'Top Page',
+                  pg.name,
+                  `${pg.percentage}%`,
+                  pg.count,
+                  pg.count,
+                ]),
+                ...report.referrers.map((ref) => [
+                  'Referrer',
+                  ref.name,
+                  `${ref.percentage}%`,
+                  ref.count,
+                  ref.count,
+                ]),
+              ];
+              downloadCsvFile(
+                `cloudnest-analytics-${report.range}`,
+                ['Section', 'Key', 'Label / Share', 'Pageviews / Hits', 'Visitors'],
+                rows,
+              );
+            }}
+          >
+            <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+            Export CSV
           </Button>
         </div>
       </div>

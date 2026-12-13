@@ -1,10 +1,11 @@
 import 'server-only';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { PLAN_LIMITS } from '@/lib/constants/plans';
 import { getServerEnv, isFirebaseAdminConfigured } from '@/lib/env';
+import { authenticateApiKeyToken } from '@/lib/firebase/account';
 import { getAdminAuth, getAdminDb } from '@/lib/firebase/admin';
-import { userDocSchema, type UserDoc } from '@/lib/schemas/firestore';
+import { userDocSchema, type ApiKeyDoc, type UserDoc } from '@/lib/schemas/firestore';
 
 const FREE_PLAN_LIMITS = PLAN_LIMITS.free;
 
@@ -29,7 +30,7 @@ export async function upsertUserDocument(
     email: decoded.email ?? `${decoded.uid}@users.cloudnest.local`,
     photoURL: typeof decoded.picture === 'string' ? decoded.picture : null,
     defaultTheme: 'dark',
-    accentColor: 'blue',
+    accentColor: 'rose',
     notifications: {
       deploySuccess: true,
       deployFailed: true,
@@ -101,10 +102,12 @@ export async function upsertUserDocument(
 }
 
 /**
- * Verifies the httpOnly Firebase session cookie on the server using firebase-admin.
- * Returns null if unauthenticated or unconfigured.
+ * Verifies the httpOnly Firebase session cookie OR programmatic `cn_live_*` bearer/API key.
+ * Returns null if unauthenticated, unconfigured, or insufficient API-key scope.
  */
-export async function getAuthenticatedUser(): Promise<UserDoc | null> {
+export async function getAuthenticatedUser(
+  requiredScope: ApiKeyDoc['scope'] = 'read',
+): Promise<UserDoc | null> {
   const env = getServerEnv();
   if (!isFirebaseAdminConfigured(env)) {
     return null;
@@ -112,19 +115,32 @@ export async function getAuthenticatedUser(): Promise<UserDoc | null> {
 
   const cookieStore = cookies();
   const sessionCookie = cookieStore.get(env.SESSION_COOKIE_NAME)?.value;
-  if (!sessionCookie) {
-    return null;
+  if (sessionCookie) {
+    const adminAuth = getAdminAuth();
+    if (adminAuth) {
+      try {
+        const decoded = await adminAuth.verifySessionCookie(sessionCookie, true);
+        return await upsertUserDocument(decoded);
+      } catch {
+        // Fall through to Bearer / x-api-key check if present
+      }
+    }
   }
 
-  const adminAuth = getAdminAuth();
-  if (!adminAuth) {
-    return null;
+  const headerStore = headers();
+  const authHeader = headerStore.get('authorization')?.trim() ?? '';
+  const apiKeyHeader = headerStore.get('x-api-key')?.trim() ?? '';
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+  const candidateToken = bearerToken || apiKeyHeader;
+
+  if (candidateToken.startsWith('cn_live_')) {
+    const verified = await authenticateApiKeyToken(candidateToken, requiredScope);
+    if (verified) {
+      return verified.user;
+    }
   }
 
-  try {
-    const decoded = await adminAuth.verifySessionCookie(sessionCookie, true);
-    return await upsertUserDocument(decoded);
-  } catch {
-    return null;
-  }
+  return null;
 }

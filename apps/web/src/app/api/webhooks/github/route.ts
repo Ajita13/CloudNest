@@ -3,6 +3,12 @@ import { getServerEnv } from '@/lib/env';
 import { getAdminDb } from '@/lib/firebase/admin';
 import { deployProject } from '@/lib/firebase/deployments';
 import { uploadProjectFiles } from '@/lib/firebase/files';
+import {
+  runProjectMutationTransaction,
+  withProjectMutationLease,
+  type ProjectTransactionDb,
+} from '@/lib/firebase/project-cleanup';
+import { ProjectRepositoryError } from '@/lib/firebase/projects';
 import { extractGitHubRepoArchive, verifyGitHubWebhookSignature } from '@/lib/github/archive';
 import { fetchGitHubRepoZipball, getDecryptedGitHubToken } from '@/lib/github/client';
 import type { ProjectDoc, UserDoc } from '@/lib/schemas/firestore';
@@ -88,52 +94,104 @@ export async function POST(request: Request) {
     `Auto-deploy push to ${owner}/${repo}@${pushedBranch}`;
 
   const triggeredDeployments: string[] = [];
+  const blockedDeletingProjectIds: string[] = [];
+  const txDb = db as unknown as ProjectTransactionDb;
 
   for (const proj of matchingProjects) {
-    const userSnap = await db.collection('users').doc(proj.ownerId).get();
-    if (!userSnap.exists) continue;
-    const ownerUser = userSnap.data() as UserDoc;
+    if (proj.status === 'deleting') {
+      blockedDeletingProjectIds.push(proj.id);
+      continue;
+    }
 
-    const token = await getDecryptedGitHubToken(ownerUser.uid);
-    const zipBuffer = await fetchGitHubRepoZipball(token, owner, repo, pushedBranch);
-    const extracted = await extractGitHubRepoArchive(zipBuffer, proj.githubRepo?.rootDir ?? '/');
-
-    if (extracted.entries.length === 0) continue;
-
-    await uploadProjectFiles(
-      proj.id,
-      ownerUser,
-      extracted.entries.map((entry) => ({
-        relativePath: entry.file.path,
-        buffer: entry.buffer,
-      })),
-    );
-
-    const deployment = await deployProject(ownerUser, {
-      projectId: proj.id,
-      commitMessage: commitSha ? `${commitMsg} (${commitSha})` : commitMsg,
-    });
-
-    await db
-      .collection('projects')
-      .doc(proj.id)
-      .set(
+    try {
+      await withProjectMutationLease(
         {
-          githubRepo: {
-            ...proj.githubRepo,
-            lastSyncedSha: payload.head_commit?.id ?? null,
-          },
-          updatedAt: new Date().toISOString(),
+          db: txDb,
+          projectId: proj.id,
+          uid: proj.ownerId,
+          action: 'updated via GitHub webhook',
+          createError: (message, status) => new ProjectRepositoryError(message, status),
         },
-        { merge: true },
-      );
+        async () => {
+          const userSnap = await db.collection('users').doc(proj.ownerId).get();
+          if (!userSnap.exists) return;
+          const ownerUser = userSnap.data() as UserDoc;
 
-    triggeredDeployments.push(deployment.id);
+          const token = await getDecryptedGitHubToken(ownerUser.uid);
+          const zipBuffer = await fetchGitHubRepoZipball(token, owner, repo, pushedBranch);
+          const extracted = await extractGitHubRepoArchive(
+            zipBuffer,
+            proj.githubRepo?.rootDir ?? '/',
+          );
+
+          if (extracted.entries.length === 0) return;
+
+          await uploadProjectFiles(
+            proj.id,
+            ownerUser,
+            extracted.entries.map((entry) => ({
+              relativePath: entry.file.path,
+              buffer: entry.buffer,
+            })),
+          );
+
+          const deployment = await deployProject(ownerUser, {
+            projectId: proj.id,
+            commitMessage: commitSha ? `${commitMsg} (${commitSha})` : commitMsg,
+          });
+
+          await runProjectMutationTransaction({
+            db: txDb,
+            projectId: proj.id,
+            uid: proj.ownerId,
+            action: 'updated via GitHub webhook',
+            missingAsConflict: true,
+            createError: (message, status) => new ProjectRepositoryError(message, status),
+            mutate: async ({ tx, projectRef, project: latestProject }) => {
+              const latestRepo =
+                (latestProject as Partial<ProjectDoc>).githubRepo ?? proj.githubRepo;
+              tx.set(
+                projectRef,
+                {
+                  githubRepo: {
+                    ...latestRepo,
+                    lastSyncedSha: payload.head_commit?.id ?? null,
+                  },
+                  updatedAt: new Date().toISOString(),
+                },
+                { merge: true },
+              );
+            },
+          });
+
+          triggeredDeployments.push(deployment.id);
+        },
+      );
+    } catch (err: unknown) {
+      if (err instanceof ProjectRepositoryError && err.status === 409) {
+        blockedDeletingProjectIds.push(proj.id);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  if (triggeredDeployments.length === 0 && blockedDeletingProjectIds.length > 0) {
+    return NextResponse.json(
+      {
+        error: 'Project deletion is pending and cannot accept webhook writes.',
+        blockedProjectIds: blockedDeletingProjectIds,
+      },
+      { status: 409 },
+    );
   }
 
   return NextResponse.json({
     ok: true,
     triggered: triggeredDeployments.length,
     deploymentIds: triggeredDeployments,
+    ...(blockedDeletingProjectIds.length > 0
+      ? { skippedDeletingProjectIds: blockedDeletingProjectIds }
+      : {}),
   });
 }

@@ -31,7 +31,9 @@ import type { DomainDoc, ProjectDoc } from '@/lib/schemas/firestore';
 import { formatBytes, formatRelativeTime } from '@/lib/utils/format';
 import { DeleteProjectModal } from './delete-project-modal';
 import { EnvVarsManager } from './env-vars-manager';
+import { ProjectArchitectureSummary } from './project-architecture-summary';
 import { RenameProjectModal } from './rename-project-modal';
+import { SubmissionsTab } from './submissions-tab';
 import { BuilderWorkspace } from '@/components/builder/builder-workspace';
 import { DeployTriggerModal } from '@/components/deployments/deploy-trigger-modal';
 import { DeploymentsHistoryList } from '@/components/deployments/deployments-history-list';
@@ -54,28 +56,54 @@ const frameworkLabels: Record<ProjectDoc['framework'], string> = {
   vite: 'Vite',
 };
 
+const VALID_PROJECT_TABS = new Set([
+  'overview',
+  'files',
+  'builder',
+  'deployments',
+  'domains',
+  'analytics',
+  'submissions',
+  'settings',
+]);
+
 export function ProjectDetailClient({ projectId }: { projectId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const toast = useToast();
 
   const initialTab = searchParams.get('tab');
-  const validTabs = new Set([
-    'overview',
-    'files',
-    'builder',
-    'deployments',
-    'domains',
-    'analytics',
-    'settings',
-  ]);
 
   const [workspace, setWorkspace] = useState<WorkspacePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState(
-    initialTab && validTabs.has(initialTab) ? initialTab : 'overview',
+    initialTab && VALID_PROJECT_TABS.has(initialTab) ? initialTab : 'overview',
   );
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    if (paramTab && VALID_PROJECT_TABS.has(paramTab)) {
+      setActiveTab(paramTab);
+    }
+  }, [searchParams]);
+
+  const handleTabChange = (nextTab: string) => {
+    setActiveTab(nextTab);
+    const params = new URLSearchParams(searchParams.toString());
+    if (nextTab === 'overview') {
+      params.delete('tab');
+    } else {
+      params.set('tab', nextTab);
+    }
+    const qs = params.toString();
+    router.replace(
+      qs ? `/dashboard/projects/${projectId}?${qs}` : `/dashboard/projects/${projectId}`,
+      {
+        scroll: false,
+      },
+    );
+  };
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -133,7 +161,9 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
 
   const handleSaveSettings = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!workspace || settingsName.trim().length < 2) return;
+    if (!workspace || workspace.project.status === 'deleting' || settingsName.trim().length < 2) {
+      return;
+    }
     setSavingSettings(true);
     try {
       const res = await fetch(`/api/projects/${workspace.project.id}`, {
@@ -177,6 +207,7 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
   }
 
   const { project, deployments, domains, totalVisits } = workspace;
+  const isDeleting = project.status === 'deleting';
 
   return (
     <div className="space-y-6">
@@ -199,7 +230,7 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
               variant={
                 project.status === 'live'
                   ? 'success'
-                  : project.status === 'failed'
+                  : project.status === 'failed' || isDeleting
                     ? 'destructive'
                     : 'secondary'
               }
@@ -231,7 +262,13 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="gradient" size="sm" onClick={() => setDeployOpen(true)}>
+          <Button
+            type="button"
+            variant="gradient"
+            size="sm"
+            disabled={isDeleting}
+            onClick={() => setDeployOpen(true)}
+          >
             <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
             Deploy
           </Button>
@@ -243,7 +280,13 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
               </a>
             </Button>
           ) : null}
-          <Button type="button" variant="glass" size="sm" onClick={() => setRenameOpen(true)}>
+          <Button
+            type="button"
+            variant="glass"
+            size="sm"
+            disabled={isDeleting}
+            onClick={() => setRenameOpen(true)}
+          >
             <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
             Rename
           </Button>
@@ -251,6 +294,7 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
             type="button"
             variant="glass"
             size="sm"
+            disabled={isDeleting}
             loading={duplicating}
             onClick={() => void handleDuplicate()}
           >
@@ -259,13 +303,13 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
           </Button>
           <Button type="button" variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            Delete
+            {isDeleting ? 'Retry Deletion' : 'Delete'}
           </Button>
         </div>
       </div>
 
-      {/* 7 Workspace Tabs */}
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
+      {/* 8 Workspace Tabs */}
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 p-1.5">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="files">Files</TabsTrigger>
@@ -273,6 +317,7 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
           <TabsTrigger value="deployments">Deployments</TabsTrigger>
           <TabsTrigger value="domains">Domains</TabsTrigger>
           <TabsTrigger value="analytics">Analytics</TabsTrigger>
+          <TabsTrigger value="submissions">Form Leads</TabsTrigger>
           <TabsTrigger value="settings">Settings</TabsTrigger>
         </TabsList>
 
@@ -349,6 +394,12 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
               </Button>
             </CardContent>
           </Card>
+
+          <ProjectArchitectureSummary
+            project={project}
+            onOpenBuilder={() => setActiveTab('builder')}
+            onOpenDeployModal={() => setDeployOpen(true)}
+          />
         </TabsContent>
 
         <TabsContent value="files">
@@ -358,6 +409,16 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
         <TabsContent value="builder">
           <BuilderWorkspace
             project={project}
+            onDraftSaved={(savedDoc) =>
+              setWorkspace((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      project: { ...prev.project, builderState: savedDoc },
+                    }
+                  : prev,
+              )
+            }
             onExported={() => {
               void loadWorkspace();
               setActiveTab('files');
@@ -381,6 +442,7 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
               liveUrl: d.liveUrl ?? project.liveUrl,
             }))}
             showProjectName={false}
+            actionsDisabled={isDeleting}
             onRolledBack={() => void loadWorkspace()}
             onRedeployed={(created) => router.push(`/dashboard/deployments/${created.id}`)}
             onDeleted={() => void loadWorkspace()}
@@ -393,6 +455,10 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
 
         <TabsContent value="analytics">
           <AnalyticsView projectId={project.id} />
+        </TabsContent>
+
+        <TabsContent value="submissions">
+          <SubmissionsTab projectId={project.id} projectSlug={project.slug} disabled={isDeleting} />
         </TabsContent>
 
         <TabsContent value="settings" className="space-y-6">
@@ -439,7 +505,7 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
                 <Button
                   type="submit"
                   variant="gradient"
-                  disabled={settingsName.trim().length < 2}
+                  disabled={isDeleting || settingsName.trim().length < 2}
                   loading={savingSettings}
                 >
                   Save Changes
@@ -460,7 +526,7 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
             <CardContent>
               <Button type="button" variant="destructive" onClick={() => setDeleteOpen(true)}>
                 <Trash2 className="h-4 w-4" aria-hidden="true" />
-                Delete Project
+                {isDeleting ? 'Retry Deletion' : 'Delete Project'}
               </Button>
             </CardContent>
           </Card>

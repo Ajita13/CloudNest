@@ -90,6 +90,9 @@ export function getApiRateLimitConfig(pathname: string): RateLimitConfig {
   if (pathname.startsWith('/api/track')) {
     return { limit: 240, windowMs: 60_000 };
   }
+  if (pathname === '/api/forms/submit') {
+    return { limit: 15, windowMs: 60_000 };
+  }
   return { limit: 120, windowMs: 60_000 };
 }
 

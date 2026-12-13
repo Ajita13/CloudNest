@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { FolderPlus, GitBranch, Globe, Search, Upload } from 'lucide-react';
+import { FileCode2, FolderPlus, GitBranch, Globe, Search, Upload } from 'lucide-react';
 import {
   Modal,
   ModalContent,
@@ -10,7 +10,7 @@ import {
   ModalHeader,
   ModalTitle,
 } from '@/components/ui/modal';
-import type { ProjectDoc } from '@/lib/schemas/firestore';
+import type { FileDoc, ProjectDoc } from '@/lib/schemas/firestore';
 import { cn } from '@/lib/utils/cn';
 import { useUiStore } from '@/store/use-ui-store';
 import { DASHBOARD_NAV_ITEMS } from './dashboard-nav-items';
@@ -20,7 +20,7 @@ interface CommandEntry {
   label: string;
   subtitle: string;
   href: string;
-  group: 'Pages' | 'Quick Actions' | 'Projects';
+  group: 'Pages' | 'Quick Actions' | 'Projects' | 'Files';
   icon: React.ComponentType<{ className?: string }>;
   keywords: string[];
 }
@@ -32,6 +32,45 @@ export function CommandPalette({ projects = [] }: { projects?: ProjectDoc[] }) {
 
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [loadedProjects, setLoadedProjects] = useState<ProjectDoc[]>(projects);
+  const [loadedFiles, setLoadedFiles] = useState<Array<FileDoc & { projectName?: string }>>([]);
+
+  useEffect(() => {
+    if (projects.length > 0) {
+      setLoadedProjects(projects);
+    }
+  }, [projects]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void (async () => {
+      try {
+        const [projRes, filesRes] = await Promise.all([
+          projects.length === 0
+            ? fetch('/api/projects', { cache: 'no-store' })
+            : Promise.resolve(null),
+          fetch('/api/files', { cache: 'no-store' }),
+        ]);
+        if (!active) return;
+        if (projRes?.ok) {
+          const projData = (await projRes.json()) as { projects?: ProjectDoc[] };
+          if (projData.projects) setLoadedProjects(projData.projects);
+        }
+        if (filesRes.ok) {
+          const fileData = (await filesRes.json()) as {
+            files?: Array<FileDoc & { projectName?: string }>;
+          };
+          if (fileData.files) setLoadedFiles(fileData.files.slice(0, 60));
+        }
+      } catch {
+        // Ignore palette background refresh errors
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [open, projects.length]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -85,7 +124,7 @@ export function CommandPalette({ projects = [] }: { projects?: ProjectDoc[] }) {
       },
     ];
 
-    const projectItems: CommandEntry[] = projects.map((project) => ({
+    const projectItems: CommandEntry[] = loadedProjects.map((project) => ({
       id: `proj-${project.id}`,
       label: project.name,
       subtitle: project.liveUrl,
@@ -95,8 +134,20 @@ export function CommandPalette({ projects = [] }: { projects?: ProjectDoc[] }) {
       keywords: [project.slug, project.sourceType, project.status],
     }));
 
-    return [...quickActions, ...projectItems, ...pageItems];
-  }, [projects]);
+    const fileItems: CommandEntry[] = loadedFiles.slice(0, 35).map((file) => ({
+      id: `file-${file.projectId}-${file.id}`,
+      label: file.path,
+      subtitle: file.projectName
+        ? `${file.projectName} · Workspace file`
+        : 'Project workspace file',
+      href: `/dashboard/projects/${file.projectId}?tab=files`,
+      group: 'Files',
+      icon: FileCode2,
+      keywords: [file.path, file.contentType, file.projectName ?? ''],
+    }));
+
+    return [...quickActions, ...projectItems, ...fileItems, ...pageItems];
+  }, [loadedProjects, loadedFiles]);
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -156,7 +207,7 @@ export function CommandPalette({ projects = [] }: { projects?: ProjectDoc[] }) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleInputKeyDown}
-            placeholder="Search projects, pages, or actions..."
+            placeholder="Search projects, files, pages, or actions..."
             aria-label="Command palette search"
             className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
           />

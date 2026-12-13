@@ -257,7 +257,7 @@ export function UploadDropzone({
         }
       }
 
-      toast.success(`Uploaded ${aggregateUploaded.length} file(s) to Firebase Storage.`);
+      toast.success(`Uploaded ${aggregateUploaded.length} file(s).`);
       if (aggregateRejected.length > 0) {
         toast.warning(
           `Skipped ${aggregateRejected.length} blocked/invalid file(s): ${aggregateRejected[0]?.reason}`,
@@ -271,7 +271,14 @@ export function UploadDropzone({
         projectTotalBytes: latestTotals.projectTotalBytes,
       });
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'Upload failed.');
+      const rawMessage = err instanceof Error ? err.message : 'Upload failed.';
+      const friendlyMessage =
+        /bucket.*does not exist|storage\/bucket-not-found|storage\/unauthorized|404/i.test(
+          rawMessage,
+        )
+          ? 'Large-file Firebase Storage staging is unavailable without a Storage bucket. Upload files up to 3.75 MB (max 700 KB per file) directly instead.'
+          : rawMessage;
+      toast.error(friendlyMessage);
     } finally {
       setUploading(false);
       setTimeout(() => setProgress(0), 500);

@@ -23,6 +23,14 @@ export async function GET(request: Request) {
 
   try {
     const token = await getDecryptedGitHubToken(user.uid);
+    if (!token) {
+      return NextResponse.json(
+        {
+          error: 'GitHub account not connected. Connect GitHub in Settings or import modal first.',
+        },
+        { status: 400 },
+      );
+    }
     const branches = await listGitHubBranches(token, owner, repo);
     return NextResponse.json({ branches });
   } catch (err: unknown) {

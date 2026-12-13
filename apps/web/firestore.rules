@@ -18,6 +18,11 @@ service cloud.firestore {
         && request.resource.data.plan == resource.data.plan
         && request.resource.data.storageUsed == resource.data.storageUsed
         && request.resource.data.limits == resource.data.limits;
+
+      // Encrypted third-party integration tokens (e.g. GitHub OAuth) are Admin SDK server-only
+      match /integrations/{integrationId} {
+        allow read, write: if false;
+      }
     }
 
     // Projects and files are strictly owner-readable; all writes go through verified server APIs enforcing quotas & validation
@@ -33,6 +38,20 @@ service cloud.firestore {
 
       match /env/{varId} {
         allow read, write: if false;
+      }
+
+      match /envVars/{varId} {
+        allow read, write: if false;
+      }
+
+      match /blobs/{blobId} {
+        allow read, write: if false;
+      }
+
+      match /form_submissions/{submissionId} {
+        allow read: if isSignedIn()
+          && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        allow write: if false;
       }
     }
 
@@ -52,6 +71,15 @@ service cloud.firestore {
     }
 
     match /deployments/{deploymentId} {
+      allow read: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow write: if false;
+
+      match /blobs/{blobId} {
+        allow read, write: if false;
+      }
+    }
+
+    match /build_jobs/{jobId} {
       allow read: if isSignedIn() && resource.data.ownerId == request.auth.uid;
       allow write: if false;
     }
@@ -87,6 +115,15 @@ service cloud.firestore {
 
     match /projectEnvVars/{varId} {
       allow read, write: if false;
+    }
+
+    // Generated app multi-tenant runtime data (users, collections, tokens) — strictly Admin SDK server-only
+    match /app_runtime/{projectId} {
+      allow read, write: if false;
+
+      match /{allPaths=**} {
+        allow read, write: if false;
+      }
     }
   }
 }

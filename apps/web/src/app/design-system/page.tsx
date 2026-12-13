@@ -567,7 +567,9 @@ export default function DesignSystemPage() {
               action={
                 <Button
                   variant="gradient"
-                  onClick={() => toast.info('Project creation modal arrives in Step 4+')}
+                  onClick={() =>
+                    toast.info('Head to /dashboard/projects to create your first site.')
+                  }
                 >
                   <Layers className="h-4 w-4" aria-hidden="true" />
                   Create First Site

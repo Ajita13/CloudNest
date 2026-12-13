@@ -5,6 +5,7 @@ import { PLAN_LIMITS } from '@/lib/constants/plans';
 import { getServerEnv } from '@/lib/env';
 import { getAdminAuth, getAdminDb, getAdminStorage } from '@/lib/firebase/admin';
 import { recordActivity, recordNotification } from '@/lib/firebase/activity';
+import { deleteProjectRuntimeData, type CleanupDb } from '@/lib/firebase/project-cleanup';
 import { ProjectRepositoryError } from '@/lib/firebase/projects';
 import {
   apiKeyDocSchema,
@@ -188,6 +189,76 @@ export async function createApiKey(
   };
 }
 
+const API_KEY_SCOPE_RANK: Record<ApiKeyDoc['scope'], number> = {
+  read: 1,
+  deploy: 2,
+  full: 3,
+};
+
+/** Checks whether a token's scope meets or exceeds the required operation tier. */
+export function hasRequiredApiKeyScope(
+  granted: ApiKeyDoc['scope'],
+  required: ApiKeyDoc['scope'],
+): boolean {
+  return API_KEY_SCOPE_RANK[granted] >= API_KEY_SCOPE_RANK[required];
+}
+
+/** Authenticates a programmatic `cn_live_*` bearer/API key and returns its owner UserDoc. */
+export async function authenticateApiKeyToken(
+  rawToken: string,
+  requiredScope: ApiKeyDoc['scope'] = 'read',
+): Promise<{ user: UserDoc; apiKey: PublicApiKey } | null> {
+  const token = rawToken.trim();
+  if (!token.startsWith('cn_live_') || token.length < 24) {
+    return null;
+  }
+
+  const db = getAdminDb();
+  if (!db) {
+    return null;
+  }
+
+  const tokenHash = hashToken(token);
+  const keySnap = await db
+    .collection('api_keys')
+    .where('tokenHash', '==', tokenHash)
+    .limit(1)
+    .get();
+  if (keySnap.empty) {
+    return null;
+  }
+
+  const keyDoc = keySnap.docs[0]!.data() as ApiKeyDoc;
+  if (!hasRequiredApiKeyScope(keyDoc.scope, requiredScope)) {
+    return null;
+  }
+
+  const userSnap = await db.collection('users').doc(keyDoc.userId).get();
+  if (!userSnap.exists) {
+    return null;
+  }
+
+  const parsedUser = userDocSchema.safeParse(userSnap.data());
+  if (!parsedUser.success) {
+    return null;
+  }
+
+  const now = new Date().toISOString();
+  void keySnap.docs[0]!.ref.set({ lastUsedAt: now }, { merge: true }).catch(() => undefined);
+
+  return {
+    user: parsedUser.data,
+    apiKey: {
+      id: keyDoc.id,
+      name: keyDoc.name,
+      prefix: keyDoc.prefix,
+      scope: keyDoc.scope,
+      lastUsedAt: now,
+      createdAt: keyDoc.createdAt,
+    },
+  };
+}
+
 /** Revokes and deletes a personal API key owned by the user. */
 export async function revokeApiKey(uid: string, keyId: string): Promise<void> {
   const db = getAdminDb();
@@ -298,24 +369,75 @@ export async function deleteUserAccount(uid: string): Promise<void> {
   const ownedProjects = ownedProjectSnaps.map((d) => ({
     id: d.id,
     slug: (d.data() as { slug?: string }).slug,
+    ref: d.ref,
   }));
 
+  // Stage 1: Mark projects as deleting and disable public slug lookup before removing runtime data
+  const now = new Date().toISOString();
+  const markDeletingRefs = ownedProjects.map((proj) => proj.ref);
+  const slugRefsToDisable = ownerSnaps[4]?.docs.map((d) => d.ref) ?? [];
+  for (let i = 0; i < markDeletingRefs.length + slugRefsToDisable.length; i += 400) {
+    const batch = db.batch();
+    for (const projRef of markDeletingRefs.slice(i, i + 400)) {
+      batch.set(
+        projRef,
+        {
+          status: 'deleting',
+          activeDeploymentId: null,
+          deletingStartedAt: now,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
+    }
+    const slugStart = Math.max(0, i - markDeletingRefs.length);
+    const slugEnd = Math.max(0, i + 400 - markDeletingRefs.length);
+    for (const slugRef of slugRefsToDisable.slice(slugStart, slugEnd)) {
+      batch.delete(slugRef);
+    }
+    await batch.commit();
+  }
+
+  // Stage 2: Recursively delete all app_runtime/{projectId} data before deleting project documents
+  await Promise.all(
+    ownedProjects.map((proj) => deleteProjectRuntimeData(db as unknown as CleanupDb, proj.id)),
+  );
+
+  const ownedDeploymentDocs = ownerSnaps[1]?.docs ?? [];
   const subcollectionRefs = (
-    await Promise.all(
-      ownedProjects.map(async (proj) => {
-        const [fSnap, eSnap] = await Promise.all([
+    await Promise.all([
+      ...ownedProjects.map(async (proj) => {
+        const [fSnap, bSnap, subSnap, eSnap, envVarsSnap] = await Promise.all([
           db.collection('projects').doc(proj.id).collection('files').get(),
+          db.collection('projects').doc(proj.id).collection('blobs').get(),
+          db.collection('projects').doc(proj.id).collection('form_submissions').get(),
           db.collection('projects').doc(proj.id).collection('env').get(),
+          db.collection('projects').doc(proj.id).collection('envVars').get(),
         ]);
-        return [...fSnap.docs.map((d) => d.ref), ...eSnap.docs.map((d) => d.ref)];
+        return [
+          ...fSnap.docs.map((d) => d.ref),
+          ...bSnap.docs.map((d) => d.ref),
+          ...subSnap.docs.map((d) => d.ref),
+          ...eSnap.docs.map((d) => d.ref),
+          ...envVarsSnap.docs.map((d) => d.ref),
+        ];
       }),
-    )
+      ...ownedDeploymentDocs.map(async (depDoc) => {
+        const depBlobsSnap = await db
+          .collection('deployments')
+          .doc(depDoc.id)
+          .collection('blobs')
+          .get();
+        return depBlobsSnap.docs.map((d) => d.ref);
+      }),
+    ])
   ).flat();
 
   const refsToDelete = [
     ...ownerSnaps.flatMap((s) => s.docs.map((d) => d.ref)),
     ...userSnaps.flatMap((s) => s.docs.map((d) => d.ref)),
     ...subcollectionRefs,
+    db.collection('users').doc(uid).collection('integrations').doc('github'),
     db.collection('users').doc(uid),
     db.collection('github_connections').doc(uid),
   ];
@@ -336,9 +458,9 @@ export async function deleteUserAccount(uid: string): Promise<void> {
     try {
       await Promise.all([
         bucket.deleteFiles({ prefix: `users/${uid}/` }).catch(() => undefined),
-        ...ownedProjects
-          .filter((p): p is { id: string; slug: string } => Boolean(p.slug))
-          .map((p) => bucket.deleteFiles({ prefix: `sites/${p.slug}/` }).catch(() => undefined)),
+        ...ownedProjects.flatMap((p) =>
+          p.slug ? [bucket.deleteFiles({ prefix: `sites/${p.slug}/` }).catch(() => undefined)] : [],
+        ),
       ]);
     } catch {
       // Best-effort storage cleanup

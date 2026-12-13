@@ -6,6 +6,7 @@ import {
   updateProjectForOwner,
 } from '@/lib/firebase/projects';
 import { getAuthenticatedUser } from '@/lib/firebase/session';
+import { InvalidJsonBodyError, parseJsonBody } from '@/lib/http/request-json';
 import { updateProjectInputSchema } from '@/lib/schemas/projects';
 
 export const dynamic = 'force-dynamic';
@@ -28,13 +29,13 @@ export async function GET(_request: Request, context: { params: { id: string } }
 }
 
 export async function PATCH(request: Request, context: { params: { id: string } }) {
-  const user = await getAuthenticatedUser();
+  const user = await getAuthenticatedUser('full');
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   try {
-    const body = (await request.json()) as unknown;
+    const body = await parseJsonBody(request);
     const parsed = updateProjectInputSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -46,7 +47,7 @@ export async function PATCH(request: Request, context: { params: { id: string } 
     const project = await updateProjectForOwner(context.params.id, user.uid, parsed.data);
     return NextResponse.json({ project });
   } catch (err: unknown) {
-    if (err instanceof ProjectRepositoryError) {
+    if (err instanceof InvalidJsonBodyError || err instanceof ProjectRepositoryError) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }
     return NextResponse.json({ error: 'Failed to update project.' }, { status: 500 });
@@ -54,7 +55,7 @@ export async function PATCH(request: Request, context: { params: { id: string } 
 }
 
 export async function DELETE(_request: Request, context: { params: { id: string } }) {
-  const user = await getAuthenticatedUser();
+  const user = await getAuthenticatedUser('full');
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }

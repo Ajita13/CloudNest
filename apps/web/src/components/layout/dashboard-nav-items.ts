@@ -4,6 +4,7 @@ import {
   Files,
   FolderKanban,
   Globe,
+  HardDrive,
   LayoutDashboard,
   LayoutTemplate,
   Rocket,
@@ -34,7 +35,13 @@ export const DASHBOARD_NAV_ITEMS: DashboardNavItem[] = [
     label: 'Files',
     href: '/dashboard/files',
     icon: Files,
-    keywords: ['assets', 'storage', 'uploads', 'zip'],
+    keywords: ['assets', 'uploads', 'zip'],
+  },
+  {
+    label: 'Storage',
+    href: '/dashboard/storage',
+    icon: HardDrive,
+    keywords: ['storage', 'quota', 'minio', 'cleanup', 'retention'],
   },
   {
     label: 'Deployments',

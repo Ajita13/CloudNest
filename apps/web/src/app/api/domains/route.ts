@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { addCustomDomainToProject, listUserDomains } from '@/lib/firebase/domains';
+import { InvalidJsonBodyError, parseJsonBody } from '@/lib/http/request-json';
 import { ProjectRepositoryError } from '@/lib/firebase/projects';
 import { getAuthenticatedUser } from '@/lib/firebase/session';
 
@@ -31,13 +32,13 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const user = await getAuthenticatedUser();
+  const user = await getAuthenticatedUser('full');
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   try {
-    const body = (await request.json()) as unknown;
+    const body = await parseJsonBody(request);
     const parsed = createDomainSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -53,7 +54,7 @@ export async function POST(request: Request) {
     );
     return NextResponse.json({ domain }, { status: 201 });
   } catch (err: unknown) {
-    if (err instanceof ProjectRepositoryError) {
+    if (err instanceof InvalidJsonBodyError || err instanceof ProjectRepositoryError) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }
     return NextResponse.json({ error: 'Failed to add custom domain.' }, { status: 500 });

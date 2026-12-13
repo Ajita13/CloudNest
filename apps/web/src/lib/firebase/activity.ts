@@ -101,18 +101,43 @@ export async function markNotificationsRead(uid: string, notificationId?: string
   }
 
   const snap = await db.collection('notifications').where('userId', '==', uid).get();
-  const batch = db.batch();
-  let hasWrites = false;
-  for (const doc of snap.docs) {
-    const data = doc.data() as Partial<NotificationDoc>;
-    if (!data.read) {
+  const unreadDocs = snap.docs.filter((doc) => !(doc.data() as Partial<NotificationDoc>).read);
+  for (let i = 0; i < unreadDocs.length; i += 450) {
+    const batch = db.batch();
+    for (const doc of unreadDocs.slice(i, i + 450)) {
       batch.set(doc.ref, { read: true }, { merge: true });
-      hasWrites = true;
     }
-  }
-  if (hasWrites) {
     await batch.commit();
   }
+}
+
+/** Deletes a single notification or all already-read notifications for a user. */
+export async function deleteNotifications(uid: string, notificationId?: string): Promise<number> {
+  const db = getAdminDb();
+  if (!db) return 0;
+
+  if (notificationId) {
+    const ref = db.collection('notifications').doc(notificationId);
+    const snap = await ref.get();
+    if (!snap.exists) return 0;
+    const data = snap.data() as Partial<NotificationDoc>;
+    if (data.userId !== uid) return 0;
+    await ref.delete();
+    return 1;
+  }
+
+  const snap = await db.collection('notifications').where('userId', '==', uid).get();
+  const readDocs = snap.docs.filter((doc) =>
+    Boolean((doc.data() as Partial<NotificationDoc>).read),
+  );
+  for (let i = 0; i < readDocs.length; i += 450) {
+    const batch = db.batch();
+    for (const doc of readDocs.slice(i, i + 450)) {
+      batch.delete(doc.ref);
+    }
+    await batch.commit();
+  }
+  return readDocs.length;
 }
 
 /** Records an entry in the user's activity audit trail without interrupting callers. */

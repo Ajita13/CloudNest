@@ -32,6 +32,7 @@ interface BuilderStoreState {
   reorderBlocks: (fromIndex: number, toIndex: number) => void;
   updateBlockProps: (blockId: string, patch: Record<string, unknown>) => void;
   updateBlockStyle: (blockId: string, patch: Partial<BuilderBlockStyle>) => void;
+  replaceBlock: (blockId: string, replacement: BuilderBlock) => void;
   duplicateBlock: (blockId: string) => void;
   deleteBlock: (blockId: string) => void;
 
@@ -162,6 +163,19 @@ export const useBuilderStore = create<BuilderStoreState>((set) => ({
         blocks.map((block) =>
           block.id === blockId ? { ...block, style: { ...block.style, ...patch } } : block,
         ),
+      );
+      return {
+        document: nextDoc,
+        past: pushHistory(state.past, state.document),
+        future: [],
+        isDirty: true,
+      };
+    }),
+
+  replaceBlock: (blockId, replacement) =>
+    set((state) => {
+      const nextDoc = withActivePage(state.document, state.activePageId, (blocks) =>
+        blocks.map((block) => (block.id === blockId ? { ...replacement, id: blockId } : block)),
       );
       return {
         document: nextDoc,
